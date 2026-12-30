@@ -35,7 +35,7 @@ ABloodVehiclePawn::ABloodVehiclePawn()
 	BodyMesh->SetupAttachment(VehicleRoot);
 	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 85.0f));
-	if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
 	{
 		BodyMesh->SetStaticMesh(Cube);
 	}
@@ -45,13 +45,13 @@ ABloodVehiclePawn::ABloodVehiclePawn()
 	CabinMesh->SetupAttachment(VehicleRoot);
 	CabinMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	CabinMesh->SetRelativeLocation(FVector(-20.0f, 0.0f, 160.0f));
-	if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
 	{
 		CabinMesh->SetStaticMesh(Cube);
 	}
 	CabinMesh->SetRelativeScale3D(FVector(2.2f, 1.6f, 0.9f));
 
-	const UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 	const FVector WheelOffsets[4] = {
 		FVector(150.0f, 95.0f, 35.0f), FVector(150.0f, -95.0f, 35.0f),
 		FVector(-150.0f, 95.0f, 35.0f), FVector(-150.0f, -95.0f, 35.0f)};
@@ -544,7 +544,8 @@ void ABloodVehiclePawn::UpdateDriving(float DeltaSeconds)
 	const FVector NewLoc = Loc + Fwd * (CurrentSpeed * DeltaSeconds);
 	FHitResult Hit;
 	const FRotator NewRot = GetActorRotation();
-	const bool bMoved = RootComponent ? RootComponent->MoveComponent(NewLoc, NewRot, true, &Hit, ETeleportType::None) : false;
+	const FVector DeltaLoc = NewLoc - Loc;
+	const bool bMoved = RootComponent ? RootComponent->MoveComponent(DeltaLoc, NewRot, true, &Hit, MOVECOMP_NoFlags, ETeleportType::None) : false;
 	if (!bMoved && Hit.bBlockingHit)
 	{
 		const float Impact = FMath::Abs(CurrentSpeed);

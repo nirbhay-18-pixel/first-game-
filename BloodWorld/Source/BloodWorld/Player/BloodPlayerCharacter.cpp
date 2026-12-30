@@ -52,7 +52,7 @@ ABloodPlayerCharacter::ABloodPlayerCharacter()
 	BodyMesh->SetupAttachment(Capsule);
 	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BodyMesh->SetRelativeScale3D(FVector(0.64f, 0.64f, 1.76f));
-	if (const UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+	if (UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
 	{
 		BodyMesh->SetStaticMesh(Cylinder);
 	}

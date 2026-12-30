@@ -25,7 +25,7 @@ ABloodCheckpoint::ABloodCheckpoint()
 	BeaconMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BeaconMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 500.0f));
 	BeaconMesh->SetRelativeScale3D(FVector(0.35f, 0.35f, 8.0f));
-	if (const UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+	if (UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
 	{
 		BeaconMesh->SetStaticMesh(Cylinder);
 	}

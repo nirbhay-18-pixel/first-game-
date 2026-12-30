@@ -26,7 +26,7 @@ UBloodRainComponent::UBloodRainComponent()
 	RainMesh = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("RainMesh"));
 	RainMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	RainMesh->SetCastShadow(false);
-	if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
 	{
 		RainMesh->SetStaticMesh(Cube);
 	}
@@ -157,7 +157,8 @@ AActor* ABloodEnvironmentController::SpawnEngineActor(const TCHAR* ClassPath, co
 		UE_LOG(LogBloodWorld, Warning, TEXT("Environment: could not load %s"), ClassPath);
 		return nullptr;
 	}
-	return GetWorld()->SpawnActor(ActorClass, FVector::ZeroVector, Rotation);
+	const FVector SpawnLoc = FVector::ZeroVector;
+	return GetWorld()->SpawnActor(ActorClass, &SpawnLoc, &Rotation);
 }
 
 void ABloodEnvironmentController::FindOrSpawnSkyActors()

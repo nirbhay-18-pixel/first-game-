@@ -49,7 +49,7 @@ ABloodPickup::ABloodPickup()
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetRelativeLocation(FVector(0.0f, 0.0f, 60.0f));
 	Mesh->SetRelativeScale3D(FVector(0.35f, 0.35f, 0.35f));
-	if (const UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
+	if (UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
 	{
 		Mesh->SetStaticMesh(Sphere);
 	}
@@ -59,7 +59,7 @@ void ABloodPickup::BeginPlay()
 {
 	Super::BeginPlay();
 	TriggerBox->OnComponentBeginOverlap.AddDynamic(this, &ABloodPickup::OnTriggerBeginOverlap);
-	if (const UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial")))
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial")))
 	{
 		if (UMaterialInstanceDynamic* MID = Mesh->CreateDynamicMaterialInstance(0, Base))
 		{
@@ -109,7 +109,7 @@ ABloodPetrolPump::ABloodPetrolPump()
 	SetRootComponent(RootComp);
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	Mesh->SetupAttachment(RootComp);
-	if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
 	{
 		Mesh->SetStaticMesh(Cube);
 	}
@@ -159,7 +159,7 @@ ABloodShopKiosk::ABloodShopKiosk()
 	SetRootComponent(RootComp);
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	Mesh->SetupAttachment(RootComp);
-	if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
 	{
 		Mesh->SetStaticMesh(Cube);
 	}
@@ -199,8 +199,8 @@ ABloodWorldLoader::ABloodWorldLoader()
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	SetRootComponent(Root);
 
-	const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-	const UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 
 	// Biome ground colors (placeholder materials; authored PBR set replaces these).
 	const FLinearColor BiomeColors[6] = {
@@ -242,7 +242,7 @@ void ABloodWorldLoader::ApplyColor(UPrimitiveComponent* Component, const FLinear
 	{
 		return;
 	}
-	if (const UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial")))
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial")))
 	{
 		if (UMaterialInstanceDynamic* MID = Component->CreateDynamicMaterialInstance(0, Base))
 		{
@@ -300,7 +300,7 @@ void ABloodWorldLoader::BeginPlay()
 		if (AStaticMeshActor* Pad = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FVector(0.0f, 0.0f, -25.0f)))
 		{
 			Pad->SetActorScale3D(FVector(120.0f, 120.0f, 0.5f));
-			if (const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+			if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
 			{
 				Pad->GetStaticMeshComponent()->SetStaticMesh(Cube);
 			}
@@ -314,7 +314,7 @@ void ABloodWorldLoader::BeginPlay()
 
 FLinearColor ABloodWorldLoader::BuildingColor(const FBloodBuildingData& Building) const
 {
-	const uint32 Hash = (uint32)Building.Id.Hash() + (uint32)Building.HeightM;
+	const uint32 Hash = GetTypeHash(Building.Id) + static_cast<uint32>(Building.HeightM);
 	const float Jitter = 0.85f + (Hash % 30) / 100.0f;
 	if (Building.Kind == TEXT("commercial")) return FLinearColor(0.42f * Jitter, 0.52f * Jitter, 0.66f * Jitter);
 	if (Building.Kind == TEXT("shop")) return FLinearColor(0.75f * Jitter, 0.6f * Jitter, 0.3f * Jitter);
@@ -347,7 +347,7 @@ bool ABloodWorldLoader::BuildWorld(const FBloodWorldData& Data)
 	{
 		return false;
 	}
-	const UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 
 	// Environment first so NPC routines can find it.
 	bool bHasEnv = false;

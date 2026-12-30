@@ -27,7 +27,7 @@ ABloodNPCCharacter::ABloodNPCCharacter()
 	BodyMesh->SetupAttachment(GetCapsuleComponent());
 	BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BodyMesh->SetRelativeScale3D(FVector(0.58f, 0.58f, 1.76f));
-	if (const UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
+	if (UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")))
 	{
 		BodyMesh->SetStaticMesh(Cylinder);
 	}
@@ -89,9 +89,9 @@ void ABloodNPCCharacter::ApplyRoleVisuals()
 	case EBloodNPCRole::Villager: Color = FLinearColor(0.3f, 0.55f, 0.3f); break;
 	case EBloodNPCRole::MarketGuide: Color = FLinearColor(0.2f, 0.45f, 0.8f); break;
 	case EBloodNPCRole::Wildlife: Color = FLinearColor(0.42f, 0.3f, 0.18f); break;
-	default: Color = FLinearColor::MakeRandomSeededColour((int32)GetUniqueID()); break;
+	default: Color = FLinearColor::FromSRGBColor(FColor::MakeRandomSeededColor((int32)GetUniqueID())); break;
 	}
-	if (const UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial")))
+	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial")))
 	{
 		UMaterialInstanceDynamic* MID = BodyMesh->CreateDynamicMaterialInstance(0, Base);
 		if (MID)
