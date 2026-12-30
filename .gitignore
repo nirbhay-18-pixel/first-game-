@@ -13,7 +13,6 @@ Saved/
 *.opensdf
 *.sdf
 *.cachefile
-*.VC.db
 # Downloaded toolchains (install per Docs/BUILD_INSTRUCTIONS.md, do not vendor)
 BloodCore/toolchain/
 *.zip
@@ -22,8 +21,16 @@ BloodCore/toolchain/
 .blood/
 blood-cache/
 package.lock.bak
-# Node reference generator
+# Node dependencies
+node_modules/
 BloodCore/reference-generator/node_modules/
+# Local environment secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
 # OS / editor
 Thumbs.db
 Desktop.ini
