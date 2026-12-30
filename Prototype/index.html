@@ -102,6 +102,19 @@
   }
   #controlsHint b { color: #fff; font-weight: 700; }
   #crosshair { left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255,255,255,0.9); box-shadow: 0 0 4px rgba(0,0,0,0.9); display: none; }
+  #hitmarker { left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; opacity: 0; }
+  #hitmarker::before, #hitmarker::after { content: ''; position: absolute; left: 50%; top: 50%; width: 16px; height: 2.5px; background: #fff; box-shadow: 0 0 4px #000; }
+  #hitmarker::before { transform: translate(-50%, -50%) rotate(45deg); }
+  #hitmarker::after { transform: translate(-50%, -50%) rotate(-45deg); }
+  #hitmarker.head::before, #hitmarker.head::after { background: #ffcf4d; }
+  #damageFlash { position: fixed; inset: 0; pointer-events: none; z-index: 4; opacity: 0; transition: opacity 0.18s ease; background: radial-gradient(circle at center, rgba(160, 20, 20, 0) 52%, rgba(190, 24, 20, 0.72) 100%); }
+  #weaponHud { right: 14px; bottom: 46px; padding: 8px 12px; min-width: 150px; text-align: right; display: none; }
+  #weaponName { font-size: 11px; letter-spacing: 0.6px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+  #weaponAmmo { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  #weaponAmmo small { font-size: 12px; color: var(--muted); font-weight: 600; }
+  #weaponReload { height: 4px; background: rgba(255,255,255,0.15); border-radius: 999px; overflow: hidden; margin-top: 4px; }
+  #weaponReload i { display: block; height: 100%; width: 0%; background: var(--accent); }
+  #weaponHint { font-size: 10px; color: #b4c6de; margin-top: 3px; }
 
   .overlay {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -159,6 +172,7 @@
 </head>
 <body>
 <div id="app"></div>
+<div id="damageFlash"></div>
 <div id="loading"><b>BLOODWORLD</b><span id="loadingMsg">Loading world data, PBR textures &amp; Rapier 3D physics…</span></div>
 
 <div id="hud" class="hidden">
@@ -192,11 +206,18 @@
   </div>
 
   <div id="crosshair" class="hud"></div>
+  <div id="hitmarker" class="hud"></div>
+  <div id="weaponHud" class="hud card">
+    <div id="weaponName">Service Pistol</div>
+    <div id="weaponAmmo"><span id="weaponMag">12</span> <small>/ <span id="weaponReserve">36</span></small></div>
+    <div id="weaponReload"><i id="weaponReloadBar"></i></div>
+    <div id="weaponHint">Click fire · R reload · 1 / 2 switch</div>
+  </div>
   <div id="toast" class="hud"></div>
   <div id="prompt" class="hud"></div>
   <div id="dialogue" class="hud card"><div id="dlgSpeaker"></div><div id="dlgLine"></div></div>
   <div id="controlsHint" class="hud">
-    <b>WASD</b> Move · <b>Shift</b> Sprint · <b>Space</b> Jump · <b>C</b> Crouch · <b>V</b> 1st/3rd person · <b>E</b> Interact · <b>G</b> Grab · <b>M</b> Map · <b>I</b> Inv · <b>Esc</b> Pause
+    <b>WASD</b> Move · <b>Shift</b> Sprint · <b>Space</b> Jump · <b>C</b> Crouch · <b>V</b> 1st/3rd person · <b>Click</b> Fire · <b>R</b> Reload · <b>1/2</b> Weapon · <b>E</b> Interact · <b>G</b> Grab · <b>M</b> Map · <b>Esc</b> Pause
   </div>
 </div>
 
@@ -225,6 +246,7 @@
     </div>
     <div id="controlsBlock" class="hidden" style="font-size:12.5px;color:#c2d4ec;line-height:1.6;margin-top:8px;">
       <b>On Foot:</b> WASD move · Shift sprint · Space jump · C crouch · E interact/door/vehicle · G grab/throw physics prop · F eat snack<br>
+      <b>Combat:</b> Click fire (first or third person) · R reload · 1 pistol · 2 rifle · resupply at the ammo crate near the safehouse<br>
       <b>Driving:</b> W/S throttle/reverse · A/D steer · Space brake · L headlights · H horn · E exit<br>
       <b>Camera &amp; UI:</b> Drag mouse orbit · Wheel zoom · V first/third person · M world map · I/Tab inventory · Esc pause
     </div>
@@ -317,6 +339,9 @@ import { qualityPreset, normalizeQuality, effectivePostFx } from './js/quality.j
 import { createPostFX } from './js/postfx.js';
 import { mergeStaticMeshes } from './js/merge.js';
 import { PLAYER, approach, capsuleCenterHeight, capsuleHalfHeight, eyeHeight, moveSpeed, accelerateSpeed, sprintFov, canJump, jumpCutVelocity, landingDip, aimDirection, pickAimTarget } from './js/player.js';
+import { WEAPONS, createLoadout, activeWeapon, switchWeapon, tickWeapons, startReload, fireWeapon, resupplyAmmo, spreadDirection, hitscan, hitDamage, rayBoxes2D, applyDamage, isDry } from './js/weapons.js';
+import { buildTrainingTargets, buildAmmoCrate } from './js/targets.js';
+import { createWeaponViewModels } from './js/viewmodel.js';
 
 // ------------------------------------------------------------------ utils
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -455,6 +480,7 @@ const headingThree = yaw => Math.PI - yaw;
 let renderer, scene, camera, fog, TEX, skySys, waterSys, terrainSys, vegSys, citySys, phys;
 let postfx = null;
 let mergeStats = null;
+let loadout = null, targetsSys = null, ammoCrate = null, weaponVM = null, hitmarkerT = 0;
 let playerObj, playerState, playerPhys = null;
 let heldProp = null;
 let physicsProps = [];
@@ -561,7 +587,7 @@ function spawnNPCs() {
     const shirt = sp.role === 'pedestrian' ? pedPalette[Math.floor(rand() * pedPalette.length)] : (roleShirts[sp.role] || 0x7a7f88);
     const mesh = makeCharacter(TEX, { shirt, pants: 0x323740, skin: rand() > 0.5 ? 0xd29768 : 0xb57c50, hair: rand() > 0.5 ? 0x2b1f16 : 0x5e432c });
     scene.add(mesh);
-    const npc = { role: sp.role, mesh, x: sp.posM[0], z: sp.posM[1], hx: sp.posM[0], hz: sp.posM[1], yaw: rand() * 6.28, target: null, wait: rand() * 3, phase: rand() * 9, speed: 1.5, dlg: 0 };
+    const npc = { role: sp.role, mesh, x: sp.posM[0], z: sp.posM[1], hx: sp.posM[0], hz: sp.posM[1], yaw: rand() * 6.28, target: null, wait: rand() * 3, phase: rand() * 9, speed: 1.5, dlg: 0, startle: 0 };
     npcs.push(npc);
     interactables.push({ kind: 'npc', npc, x: sp.posM[0], z: sp.posM[1], r: 3.4, label: `E — Talk to ${roleName(sp.role)}` });
   }
@@ -757,6 +783,9 @@ addEventListener('keydown', e => {
     showToast(firstPerson ? 'First-person view' : 'Third-person view', 1.4);
   }
   if (e.code === 'KeyF') useSnack();
+  if (e.code === 'Digit1') selectWeaponSlot(0);
+  if (e.code === 'Digit2') selectWeaponSlot(1);
+  if (e.code === 'KeyR') reloadWeapon();
   if (e.code === 'KeyL' && playerState?.inVehicle) {
     playerState.inVehicle.lightsOn = !playerState.inVehicle.lightsOn;
     showToast(playerState.inVehicle.lightsOn ? 'Headlights ON' : 'Headlights OFF', 1.4);
@@ -770,13 +799,25 @@ addEventListener('pointermove', e => {
   camPitch = clamp(camPitch + (e.clientY - lastMY) * Settings.mouseSens * (Settings.invertY ? -1 : 1), firstPerson ? -1.15 : 0.06, firstPerson ? 1.15 : 1.32);
   lastMX = e.clientX; lastMY = e.clientY;
 });
+let pressX = 0, pressY = 0, pressT = 0, pressButton = -1;
 addEventListener('pointerdown', e => {
   AudioSys.init(); if (e.target.closest('.overlay') || e.target.closest('.card')) return;
   dragging = true; lastMX = e.clientX; lastMY = e.clientY;
+  pressX = e.clientX; pressY = e.clientY; pressT = performance.now(); pressButton = e.button;
   try { e.target.setPointerCapture?.(e.pointerId); } catch (_) {}
 });
-addEventListener('pointerup', e => { dragging = false; try { e.target.releasePointerCapture?.(e.pointerId); } catch (_) {} });
-addEventListener('pointercancel', () => dragging = false);
+addEventListener('pointerup', e => {
+  const wasDragging = dragging; dragging = false;
+  try { e.target.releasePointerCapture?.(e.pointerId); } catch (_) {}
+  // A short left click (no drag) fires the weapon; dragging still looks / orbits the camera
+  if (pressButton === 0 && e.button === 0 && G.started && !G.paused && !G.menuOpen && !G.modalOpen) {
+    const moved = Math.hypot(e.clientX - pressX, e.clientY - pressY);
+    if (wasDragging && moved < 5 && performance.now() - pressT < 300) fireCurrentWeapon();
+  }
+  pressButton = -1;
+});
+addEventListener('pointercancel', () => { dragging = false; pressButton = -1; });
+addEventListener('contextmenu', e => { if (e.target && e.target.closest && e.target.closest('#app')) e.preventDefault(); });
 addEventListener('wheel', e => { if (!e.target.closest('.overlay')) camDist = clamp(camDist + Math.sign(e.deltaY) * 1.4, 3.2, 32); }, { passive: true });
 
 function collideBuildings2D(pos, radius) {
@@ -804,6 +845,106 @@ const ROLE_LINES = {
   market_guide: ['Welcome to BLOODWORLD! Ready for your run?', 'Grab the car or motorcycle along the rural road and drive to the highway petrol station.', 'Then head north to the forest river bend — watch the sunset shimmer over the water.'],
   pedestrian: ['Love the breeze through the plaza trees.', 'Try kicking or grabbing the crates & barrels with G — full Rapier 3D physics!', 'Press M to open the world map and pin a blue waypoint.'],
 };
+
+// ------------------------------------------------------------------ combat (Phase D)
+function selectWeaponSlot(i) {
+  if (!loadout || playerState.inVehicle) return;
+  if (switchWeapon(loadout, i)) {
+    AudioSys.burst(420, 0.05, 0.08, 'highpass');
+    showToast(WEAPONS[activeWeapon(loadout).id].name, 1.2);
+  }
+}
+function reloadWeapon() {
+  if (!loadout || playerState.inVehicle) return;
+  const w = activeWeapon(loadout), def = WEAPONS[w.id];
+  if (startReload(w)) { AudioSys.burst(360, 0.07, 0.07, 'highpass'); showToast('Reloading…', 1.0); }
+  else if (w.mag >= def.magazine) showToast('Magazine full', 1.0);
+  else if (w.reserve <= 0) showToast('No spare ammo — resupply at the ammo crate', 2.0);
+}
+function showHitmarker(head) {
+  const el = $('hitmarker');
+  el.classList.toggle('head', !!head);
+  el.style.opacity = '1';
+  hitmarkerT = 0.2;
+}
+function hurtPlayer(amount, msg) {
+  if (!playerState || amount <= 0) return;
+  playerState.health = applyDamage(playerState.health, amount);
+  const el = $('damageFlash');
+  if (el) el.style.opacity = '0.85';
+  clearTimeout(hurtPlayer._t);
+  hurtPlayer._t = setTimeout(() => { if (el) el.style.opacity = '0'; }, 180);
+  if (msg) showToast(msg, 1.6);
+  AudioSys.burst(140, 0.14, 0.18, 'lowpass');
+}
+function collectHitSpheres() {
+  const spheres = [];
+  if (targetsSys) {
+    for (const t of targetsSys.targets) {
+      if (!t.alive) continue;
+      for (const part of t.parts) { spheres.push({ kind: 'target', target: t, part: part.name, mult: part.mult, x: t.x, y: t.y + part.yOff, z: t.z, radius: part.radius }); }
+    }
+  }
+  for (const pr of physicsProps) {
+    const tr = pr.rb.translation();
+    spheres.push({ kind: 'prop', prop: pr, mult: 0, x: tr.x, y: tr.y, z: tr.z, radius: 0.55 });
+  }
+  for (const n of npcs) {
+    const tp = toThree(n.x, n.z);
+    spheres.push({ kind: 'npc', npc: n, mult: 0, x: tp.x, y: groundYAt(n.x, n.z) + 1.2, z: tp.z, radius: 0.55 });
+  }
+  return spheres;
+}
+function fireCurrentWeapon() {
+  if (!G.started || G.paused || G.menuOpen || G.modalOpen || !playerState || playerState.inVehicle || !loadout) return;
+  const w = activeWeapon(loadout), def = WEAPONS[w.id];
+  const res = fireWeapon(w);
+  if (!res.fired) {
+    if (res.reason === 'empty') {
+      AudioSys.blip(140, 0.05, 0.06);
+      if (!startReload(w)) showToast(isDry(w) ? 'Out of ammo — resupply at the ammo crate' : 'Reloading…', 1.4);
+    }
+    return;
+  }
+  // Shot sound: short filtered noise burst + low thump
+  AudioSys.burst(w.id === 'rifle' ? 780 : 620, 0.09, 0.2, 'bandpass');
+  AudioSys.blip(w.id === 'rifle' ? 95 : 130, 0.08, 0.1);
+
+  const dir0 = aimDirection(camYaw, camPitch);
+  const dir = spreadDirection(dir0, res.spread, Math.random(), Math.random());
+  const origin = camera.position;
+  const hit = hitscan({ x: origin.x, y: origin.y, z: origin.z }, dir, collectHitSpheres(), res.range);
+  const ow = fromThree(origin.x, origin.z);
+  const wallDist = citySys ? rayBoxes2D(ow.x, ow.z, dir.x, dir.z, citySys.buildingColliders2D, res.range) : Infinity;
+
+  // Recoil kick (slightly reduced in third person), then the viewmodel kick
+  camPitch = clamp(camPitch - res.recoilPitch * (firstPerson ? 1 : 0.7), firstPerson ? -1.15 : 0.06, firstPerson ? 1.15 : 1.32);
+  camYaw += (Math.random() - 0.5) * res.recoilYaw;
+  if (weaponVM) weaponVM.triggerKick();
+
+  if (!hit || hit.dist >= wallDist) return;
+  const s = hit.sphere;
+  if (s.kind === 'target') {
+    const dmg = hitDamage(res.damage, s.mult);
+    s.target.health = Math.max(0, s.target.health - dmg);
+    s.target.hitFlash = 0.16; s.target.wobble = 1; s.target.hits++;
+    showHitmarker(s.part === 'head');
+    AudioSys.blip(s.part === 'head' ? 1180 : 840, 0.06, 0.12);
+    if (s.target.health <= 0) {
+      s.target.alive = false; s.target.respawn = 6; s.target.mesh.visible = false; s.target.kills++;
+      loadout.kills++;
+      showToast(s.part === 'head' ? 'Headshot! Target down' : 'Target down', 1.4);
+      AudioSys.blip(320, 0.18, 0.12);
+    }
+  } else if (s.kind === 'prop' && s.prop.rb) {
+    s.prop.rb.applyImpulse({ x: dir.x * 9, y: 2.5, z: dir.z * 9 }, true);
+    AudioSys.burst(220, 0.07, 0.14, 'bandpass');
+  } else if (s.kind === 'npc') {
+    s.npc.startle = 4.0;
+    showDialogue(roleName(s.npc.role), "Hey! Watch where you're pointing that thing!");
+    AudioSys.blip(240, 0.1, 0.08);
+  }
+}
 
 function useSnack() {
   if (!playerState || playerState.snacks <= 0) { showToast('No snacks left — visit a shop!', 2); return; }
@@ -887,6 +1028,12 @@ function tryInteract() {
     else showDialogue('Shopkeeper', 'A snack costs $15.');
   } else if (it.kind === 'petrol') {
     showDialogue('Petrol Pump', 'Drive a vehicle here, stop, and press E to repair ($100).');
+  } else if (it.kind === 'ammo') {
+    if (it.cooldown > 0) { showDialogue('Ammo Crate', `Empty — restocking in ${Math.ceil(it.cooldown)} s.`); return; }
+    const added = loadout ? resupplyAmmo(loadout, 1) : 0;
+    it.cooldown = 20;
+    showDialogue('Ammo Crate', added > 0 ? `Resupplied ${added} rounds.` : 'Ammo reserves are already full.');
+    AudioSys.blip(700, 0.12);
   }
 }
 
@@ -910,6 +1057,10 @@ function exitVehicle() {
 
 // ------------------------------------------------------------------ FIXED 60 Hz PHYSICS STEP
 function physicsStep(dtFixed) {
+  // 0) Weapon timers (cooldowns / reloads) and ammo crate restock timer
+  if (loadout) tickWeapons(loadout, dtFixed);
+  if (ammoCrate && ammoCrate.cooldown > 0) ammoCrate.cooldown = Math.max(0, ammoCrate.cooldown - dtFixed);
+
   // 1) Update hinged swinging doors
   for (const d of citySys.doors) {
     d.angle = lerp(d.angle, d.targetAngle, Math.min(1, dtFixed * 8));
@@ -1193,13 +1344,24 @@ function updateVisualEntities(dt) {
     }
   }
 
+  // Phase D: training targets respawn/flash, and the first-person weapon viewmodel
+  if (targetsSys) targetsSys.update(dt);
+  if (weaponVM && loadout) {
+    const aw = activeWeapon(loadout);
+    weaponVM.root.visible = !s.inVehicle && fpBlend > 0.5;
+    weaponVM.setWeapon(aw.id);
+    weaponVM.update(dt, { speed: s.inVehicle ? 0 : s.speed, grounded: s.grounded, reloading: aw.reloading });
+  }
+
   // NPCs & Deer
   const px = s.x, pz = s.z;
   for (const n of npcs) {
     if (Math.hypot(px - n.x, pz - n.z) > 170) continue;
     n.wait -= dt;
+    n.startle = Math.max(0, (n.startle || 0) - dt);
     let tx = null, tz = null, spd = n.speed;
-    if (Math.hypot(px - n.x, pz - n.z) < 9 && s.speed > 6) { tx = n.x + (n.x - px); tz = n.z + (n.z - pz); spd *= 1.8; }
+    if (n.startle > 0) { tx = n.x + (n.x - px) * 2; tz = n.z + (n.z - pz) * 2; spd = 4.4; }
+    else if (Math.hypot(px - n.x, pz - n.z) < 9 && s.speed > 6) { tx = n.x + (n.x - px); tz = n.z + (n.z - pz); spd *= 1.8; }
     else if (n.wait <= 0) {
       if (!n.target || Math.hypot(n.x - n.target.x, n.z - n.target.z) < 1.6) {
         if (Math.random() < 0.35) { n.target = null; n.wait = 1.8 + Math.random() * 3.5; }
@@ -1470,6 +1632,18 @@ function updateHUD(dt) {
     }
   } else promptEl.style.display = 'none';
 
+  // Phase D: weapon HUD and hit-marker fade
+  if (loadout) {
+    const w = activeWeapon(loadout), def = WEAPONS[w.id];
+    $('weaponHud').style.display = (G.started && !playerState.inVehicle) ? 'block' : 'none';
+    $('weaponName').textContent = def.name + (loadout.kills ? ` · ${loadout.kills} down` : '');
+    $('weaponMag').textContent = w.mag;
+    $('weaponReserve').textContent = w.reserve;
+    $('weaponMag').style.color = w.mag === 0 ? '#e25343' : (w.mag <= def.magazine * 0.25 ? '#f0b94f' : '#fff');
+    $('weaponReloadBar').style.width = w.reloading ? Math.round((1 - w.reloadLeft / def.reloadTime) * 100) + '%' : '0%';
+    $('weaponHint').textContent = w.reloading ? 'Reloading…' : 'Click fire · R reload · 1 / 2 switch';
+  }
+  if (hitmarkerT > 0) { hitmarkerT -= dt; if (hitmarkerT <= 0) $('hitmarker').style.opacity = '0'; }
   if (dialogueTimer > 0) { dialogueTimer -= dt; if (dialogueTimer <= 0) $('dialogue').style.display = 'none'; }
   if (toastTimer > 0) { toastTimer -= dt; if (toastTimer <= 0) $('toast').classList.remove('show'); }
   drawCompass(); drawMapToCanvas($('minimap'), false);
@@ -1597,6 +1771,8 @@ function renderFrame() {
 
 // Deterministic test hooks: set a key state and advance the simulation without requestAnimationFrame.
 window.__BLOODWORLD_KEY__ = (code, down) => { keys[code] = !!down; };
+window.__BLOODWORLD_FIRE__ = () => fireCurrentWeapon();
+window.__BLOODWORLD_LOOK__ = (yaw, pitch) => { camYaw = yaw; camPitch = clamp(pitch, -1.15, 1.32); };
 window.__BLOODWORLD_TICK__ = (frames = 1, dt = FIXED_DT) => {
   for (let i = 0; i < frames; i++) { physicsStep(dt); simTime += dt; updateVisualEntities(dt); updateWorld(dt); updateCamera(dt); updateHUD(dt); }
   return window.__BLOODWORLD_STATE__();
@@ -1631,6 +1807,8 @@ window.__BLOODWORLD_STATE__ = () => ({
   grassChunks: vegSys?.grassChunks || 0,
   grassVisible: vegSys?.grassVisible || 0,
   mergeStats,
+  combat: loadout ? (() => { const w = activeWeapon(loadout); return { weapon: w.id, mag: w.mag, reserve: w.reserve, reloading: w.reloading, kills: loadout.kills }; })() : null,
+  targets: targetsSys ? targetsSys.targets.map(t => ({ id: t.id, x: +t.x.toFixed(2), y: +t.y.toFixed(2), z: +t.z.toFixed(2), hp: t.health, alive: t.alive })) : [],
   treeChunks: vegSys?.treeChunks || 0,
   propsCount: physicsProps.length,
   doorsCount: citySys?.doors.length || 0,
@@ -1673,8 +1851,19 @@ window.__BLOODWORLD_STATE__ = () => ({
   }
   spawnNPCs(); spawnVehiclesAndPickups(); buildTraffic(); buildMarkersAndAmbient();
 
+  // Phase D: weapons, training targets, ammo crate and first-person viewmodel
+  loadout = createLoadout();
+  const pSpawn = W.spawns.player;
+  const dirM = [-Math.sin(camYaw), Math.cos(camYaw)], sideM = [Math.cos(camYaw), Math.sin(camYaw)];
+  targetsSys = buildTrainingTargets(scene, { toThree, groundYAt, originM: pSpawn, dirM, sideM });
+  ammoCrate = buildAmmoCrate(scene, { toThree, groundYAt, anchorM: [pSpawn[0] + 8, pSpawn[1] - 3], interactables });
+  weaponVM = createWeaponViewModels();
+  camera.add(weaponVM.root);
+  scene.add(camera);
+
   // Phase B: merge static opaque geometry into one mesh per material to cut draw calls.
-  const dynamicRoots = new Set([playerObj, objectiveBeacon, objectiveRing, waypointBeacon, waypointRing, rainPts, firefliesPts]);
+  const dynamicRoots = new Set([playerObj, objectiveBeacon, objectiveRing, waypointBeacon, waypointRing, rainPts, firefliesPts, camera, ammoCrate.mesh]);
+  for (const t of targetsSys.targets) dynamicRoots.add(t.mesh);
   for (const n of npcs) dynamicRoots.add(n.mesh);
   for (const w of wildlife) dynamicRoots.add(w.mesh);
   for (const v of vehicles) dynamicRoots.add(v.mesh);

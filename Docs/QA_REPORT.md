@@ -140,3 +140,24 @@ Changes:
 | All test suites | worldgen + prototype + phase2 + phase3 + phase4 | ✅ 47/47 |
 
 Not verified live: the first-person interaction *ray* path in the running game (targets were not lined up in front of the spawn), and the headroom check for standing under a low ceiling. Both are covered by unit tests and code inspection only. Walking on stairs/steep slopes was not re-tested in this pass.
+
+## Phase D — Combat and interaction foundations (2026-12-30)
+
+Changes:
+- **Weapon rules (`Prototype/js/weapons.js`, pure & unit tested)**: two original weapons — Service Pistol (34 dmg, 3.5 shots/s, 12/36, 1.35 s reload) and Field Rifle (24 dmg, 9 shots/s, 30/90, 2.0 s reload). Ammo, fire-rate cooldown, reload start/complete/cancel-on-switch, partial reloads from reserve, dry state, ammo resupply, deterministic spread cone, hitscan ray-sphere test, headshot (×2) / body (×1) multipliers, 2D building wall occlusion and player damage clamp.
+- **Combat loop (`index.html`)**: short left click fires (works in first and third person; dragging still orbits the camera), `1`/`2` switch weapons, `R` reloads, empty magazine auto-starts a reload. Recoil kicks the camera pitch (less in third person) with small random yaw. Bullets hit targets, push physics props with an impulse, and startle NPCs (they flee for a few seconds and speak a line). Wall hits stop the shot.
+- **Training targets (`Prototype/js/targets.js`)**: four procedural training bots in front of the city spawn with head and body hit spheres, health, hit flash/wobble, kill count, and 6 s respawn. An ammo resupply crate (interact with `E`, 20 s restock timer) refills spare ammo for free.
+- **Viewmodel (`Prototype/js/viewmodel.js`)**: original procedural pistol and rifle meshes attached to the first-person camera, with recoil kick, sway/bob, reload dip and a muzzle flash. Hidden in third person and in vehicles. The first-person player mesh and shadow are hidden while aiming down the viewmodel.
+- **Feedback & HUD**: hit marker (gold for headshots), ammo panel with magazine/reserve/reload progress/kill count, red damage vignette helper `hurtPlayer(amount, msg)` for future threats, gunshot/reload/hit sounds via the existing WebAudio synth.
+- **Inventory foundation**: weapon loadout state (slots, ammo, kills) is kept in one `loadout` object used by the HUD, reload/resupply and combat.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Syntax check (all modules + index module) | `node --check` | ✅ pass |
+| Phase D tests (`Tests/phase5.test.mjs`) | `node --test Tests/phase5.test.mjs` | ✅ 9/9 (definitions, loadout/switch, fire/cooldown/empty/reload, resupply, spread cone, hitscan, damage, wall occlusion, wiring) |
+| Live simulation via `__BLOODWORLD_FIRE__` / `__BLOODWORLD_LOOK__` / `__BLOODWORLD_TICK__` (Rapier 3D ON) | Aim at training bot 2 (11.99 m away) | ✅ first pistol headshot took HP 100 → 32 (68 dmg); recoil moved the view so follow-up shots missed until re-aimed; a re-aimed headshot killed the bot (HP 0, kills 1); cooldown blocked a too-fast second shot; the bot respawned after 6 s with HP 100 |
+| Weapon switch + reload | Key events `Digit2`, `KeyR` | ✅ switched to rifle (30/90); fire → 29; reload started (`reloading: true`, mag 29); after 2.0 s → mag 30, reserve 89 |
+| First-person HUD + viewmodel | Screenshot at 1600×900 | ✅ four training bots visible in front of spawn; pistol viewmodel bottom-right; weapon panel shows "Service Pistol · 1 down", "8 / 36" and hints; crosshair centred; 0 console errors |
+| All test suites | worldgen + prototype + phase2 + phase3 + phase4 + phase5 | ✅ 56/56 |
+
+Not verified live: the click-to-fire pointer handler (shots were fired through the debug hook), the muzzle flash frame, ammo crate interaction and NPC startle reaction; these are covered by unit tests and code inspection only. There are still no hostile enemies — they are planned for Phase F.
