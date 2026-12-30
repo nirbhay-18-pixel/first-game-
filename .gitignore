@@ -1,0 +1,36 @@
+# BLOODWORLD - generated / platform files (never commit binaries, caches, or saves)
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+.vs/
+.idea/
+*.sln
+*.suo
+*.user
+*.VC.opendb
+*.VC.db
+*.opensdf
+*.sdf
+*.cachefile
+*.VC.db
+# Downloaded toolchains (install per Docs/BUILD_INSTRUCTIONS.md, do not vendor)
+BloodCore/toolchain/
+*.zip
+*.tar.gz
+# Blood compiler caches / stores
+.blood/
+blood-cache/
+package.lock.bak
+# Node reference generator
+BloodCore/reference-generator/node_modules/
+# OS / editor
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+*.local
+# Prototype build output (served statically in place; nothing to build)
+Prototype/dist/
+# Local saves from the browser testbed are in localStorage, not files.
+*.log
