@@ -101,6 +101,7 @@
     border: 1px solid rgba(255,255,255,0.12); white-space: nowrap; max-width: 96vw; overflow: hidden; text-overflow: ellipsis;
   }
   #controlsHint b { color: #fff; font-weight: 700; }
+  #crosshair { left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255,255,255,0.9); box-shadow: 0 0 4px rgba(0,0,0,0.9); display: none; }
 
   .overlay {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -190,6 +191,7 @@
     </div>
   </div>
 
+  <div id="crosshair" class="hud"></div>
   <div id="toast" class="hud"></div>
   <div id="prompt" class="hud"></div>
   <div id="dialogue" class="hud card"><div id="dlgSpeaker"></div><div id="dlgLine"></div></div>
@@ -314,6 +316,7 @@ import { fallDamage, vehicleImpactDamage, vehiclePowerFactor } from './js/stats.
 import { qualityPreset, normalizeQuality, effectivePostFx } from './js/quality.js';
 import { createPostFX } from './js/postfx.js';
 import { mergeStaticMeshes } from './js/merge.js';
+import { PLAYER, approach, capsuleCenterHeight, capsuleHalfHeight, eyeHeight, moveSpeed, accelerateSpeed, sprintFov, canJump, jumpCutVelocity, landingDip, aimDirection, pickAimTarget } from './js/player.js';
 
 // ------------------------------------------------------------------ utils
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -543,6 +546,7 @@ function spawnPlayer() {
     x: W.spawns.player[0], z: W.spawns.player[1], y: 0, vy: 0, yaw: 0.9, speed: 0,
     health: 100, stamina: 100, snacks: 1, crouch: false, swim: false, grounded: true,
     inVehicle: null, walkPhase: 0, stepAcc: 0, exhausted: false, timeSinceSprint: 99,
+    crouchBlend: 0, coyote: 0, jumpBuffer: 0, jumpHeld: false, jumpPrev: false, sprintBlend: 0, landDip: 0,
   };
   playerState.y = groundYAt(playerState.x, playerState.z);
   const p3 = toThree(playerState.x, playerState.z);
@@ -723,7 +727,7 @@ function applySave(s) {
   playerState.x = s.x; playerState.z = s.z; playerState.yaw = s.yaw || 0;
   playerState.y = groundYAt(s.x, s.z); playerState.vy = 0;
   playerState.health = clamp(s.health, 1, 100); playerState.stamina = clamp(s.stamina ?? 100, 0, 100); playerState.snacks = s.snacks ?? 1;
-  if (playerPhys) { const p3 = toThree(s.x, s.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + 0.95, z: p3.z }); }
+  if (playerPhys) { const p3 = toThree(s.x, s.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z }); }
   G.money = s.money; G.missionIndex = s.missionIndex; G.completed = s.completed || []; G.hour = s.hour ?? Settings.startHour; G.weather = s.weather || 'Clear'; G.discovered = new Set(s.discovered || []);
   updateMissionHUD();
 }
@@ -733,8 +737,9 @@ const loadFromSlot = i => { try { const s = JSON.parse(localStorage.getItem(slot
 // ------------------------------------------------------------------ input & interactions
 const keys = {};
 let camYaw = -0.98, camPitch = 0.24, camDist = 9.0;
-let firstPerson = false;
+let firstPerson = false, fpBlend = 0;
 let dragging = false, lastMX = 0, lastMY = 0;
+const _camTP = new THREE.Vector3(), _camFP = new THREE.Vector3(), _camPos = new THREE.Vector3(), _camLookTP = new THREE.Vector3(), _camLookFP = new THREE.Vector3(), _aim = new THREE.Vector3();
 
 addEventListener('keydown', e => {
   AudioSys.init(); keys[e.code] = true;
@@ -748,7 +753,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyG') toggleGrabProp();
   if (e.code === 'KeyV' && playerState && !playerState.inVehicle) {
     firstPerson = !firstPerson;
-    playerObj.visible = !firstPerson;
+    if (!firstPerson) camPitch = clamp(camPitch, 0.06, 1.32);
     showToast(firstPerson ? 'First-person view' : 'Third-person view', 1.4);
   }
   if (e.code === 'KeyF') useSnack();
@@ -762,7 +767,7 @@ addEventListener('keyup', e => keys[e.code] = false);
 addEventListener('pointermove', e => {
   if (!dragging || G.modalOpen) return;
   camYaw -= (e.clientX - lastMX) * Settings.mouseSens;
-  camPitch = clamp(camPitch + (e.clientY - lastMY) * Settings.mouseSens * (Settings.invertY ? -1 : 1), 0.06, 1.32);
+  camPitch = clamp(camPitch + (e.clientY - lastMY) * Settings.mouseSens * (Settings.invertY ? -1 : 1), firstPerson ? -1.15 : 0.06, firstPerson ? 1.15 : 1.32);
   lastMX = e.clientX; lastMY = e.clientY;
 });
 addEventListener('pointerdown', e => {
@@ -832,8 +837,21 @@ function toggleGrabProp() {
 }
 
 function nearestInteractable() {
-  let best = null, bd = Infinity;
   const f = playerState.inVehicle || playerState;
+  // First person: aim along the view ray (crosshair) and prefer the aimed target
+  if (firstPerson && !playerState.inVehicle && playerState && camera) {
+    const targets = [];
+    for (const it of interactables) {
+      if (it.kind === 'npc') { it.x = it.npc.x; it.z = it.npc.z; }
+      if (it.kind === 'vehicle') { it.x = it.veh.x; it.z = it.veh.z; }
+      const tp = toThree(it.x, it.z);
+      targets.push({ ref: it, x: tp.x, y: groundYAt(it.x, it.z) + (it.kind === 'vehicle' ? 0.85 : 1.25), z: tp.z, radius: it.kind === 'vehicle' ? 2.1 : 1.15 });
+    }
+    const dir = aimDirection(camYaw, camPitch);
+    const hit = pickAimTarget({ x: camera.position.x, y: camera.position.y, z: camera.position.z }, dir, { maxDist: 6.5, targets });
+    if (hit) return hit.ref;
+  }
+  let best = null, bd = Infinity;
   for (const it of interactables) {
     if (it.kind === 'npc') { it.x = it.npc.x; it.z = it.npc.z; }
     if (it.kind === 'vehicle') { it.x = it.veh.x; it.z = it.veh.z; }
@@ -886,7 +904,7 @@ function exitVehicle() {
   const rx = Math.cos(v.yaw), rz = -Math.sin(v.yaw);
   playerState.x = clamp(v.x + rx * 3.1, 8, SIZE_M() - 8); playerState.z = clamp(v.z + rz * 3.1, 8, SIZE_M() - 8);
   playerState.y = groundYAt(playerState.x, playerState.z); playerState.vy = 0;
-  if (playerPhys) { const p3 = toThree(playerState.x, playerState.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + 0.95, z: p3.z }); }
+  if (playerPhys) { const p3 = toThree(playerState.x, playerState.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z }); }
   playerObj.visible = !firstPerson; $('vehinfo').style.display = 'none'; AudioSys.setEngine(0, false);
 }
 
@@ -911,8 +929,13 @@ function physicsStep(dtFixed) {
   if (!s.inVehicle) {
     const fwdIn = ((keys.KeyW || keys.ArrowUp) ? 1 : 0) - ((keys.KeyS || keys.ArrowDown) ? 1 : 0);
     const rightIn = ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
-    const crouch = !!(keys.KeyC || keys.ControlLeft); s.crouch = crouch;
-    const sprintHeld = !!(keys.ShiftLeft || keys.ShiftRight) && !s.exhausted && !crouch && (fwdIn !== 0 || rightIn !== 0);
+    const crouchKey = !!(keys.KeyC || keys.ControlLeft);
+    let wantCrouch = crouchKey;
+    // Standing up needs headroom (do not clip through a low ceiling)
+    if (s.crouch && !crouchKey && playerPhys && !playerPhys.hasHeadroom()) wantCrouch = true;
+    s.crouch = wantCrouch || s.swim;
+    s.crouchBlend = approach(s.crouchBlend, s.crouch ? 1 : 0, dtFixed / PLAYER.crouchBlendTime);
+    const sprintHeld = !!(keys.ShiftLeft || keys.ShiftRight) && !s.exhausted && !s.crouch && !s.swim && (fwdIn !== 0 || rightIn !== 0);
 
     const lookCX = -Math.sin(camYaw), lookCZ = Math.cos(camYaw);
     const rightCX = Math.cos(camYaw), rightCZ = Math.sin(camYaw);
@@ -920,24 +943,35 @@ function physicsStep(dtFixed) {
     const ml = Math.hypot(mx, mz), moving = ml > 0.01;
     if (moving) { mx /= ml; mz /= ml; s.yaw = lerpAngle(s.yaw, Math.atan2(mx, mz), Math.min(1, dtFixed * 12)); }
     s.swim = inWater(s.x, s.z);
-    const baseSpeed = s.swim ? 3.8 : (crouch ? 2.1 : (sprintHeld ? 8.2 : 4.8));
-    // Smooth acceleration toward target speed (no instant velocity snap)
+    const baseSpeed = moveSpeed({ crouch: s.crouch, sprint: sprintHeld, swim: s.swim, backpedal: fwdIn < 0, strafe: rightIn !== 0 && fwdIn === 0, firstPerson });
+    // Smooth acceleration toward target speed (ground: quick, air: limited control)
     const targetSpeed = moving ? baseSpeed : 0;
-    s.speed = s.speed < targetSpeed ? Math.min(targetSpeed, s.speed + (sprintHeld ? 26 : 18) * dtFixed) : Math.max(targetSpeed, s.speed - 30 * dtFixed);
+    s.speed = accelerateSpeed(s.speed, targetSpeed, dtFixed, { sprint: sprintHeld, grounded: s.grounded, crouch: s.crouch });
+    // Sprint blend drives the field-of-view kick
+    s.sprintBlend = approach(s.sprintBlend, (sprintHeld && moving && s.speed > PLAYER.walkSpeed * 0.7) ? 1 : 0, dtFixed * (sprintHeld ? 5 : 3));
 
-    // Gravity / swimming vertical velocity
+    // Gravity / swimming vertical velocity, with jump buffer + coyote time + variable jump height
+    const jumpPressed = !!keys.Space && !s.jumpPrev;
+    s.jumpPrev = !!keys.Space;
+    s.jumpBuffer = jumpPressed ? PLAYER.jumpBufferTime : Math.max(0, s.jumpBuffer - dtFixed);
     if (s.swim) {
       const targetY = WATER_Y - 0.55 + Math.sin(simTime * 2.5) * 0.06;
-      const curY = playerPhys ? playerPhys.rb.translation().y : s.y + 0.95;
-      s.vy = (targetY + 0.95 - curY) * 5.0;
+      const curY = playerPhys ? playerPhys.rb.translation().y : s.y + 0.91;
+      s.vy = (targetY + 0.91 - curY) * 5.0;
     } else {
-      if (s.grounded && keys.Space) { s.vy = 6.6; s.grounded = false; AudioSys.burst(500, 0.07, 0.12); }
-      s.vy = Math.max(-28, s.vy - 19.6 * dtFixed);
+      if (canJump({ grounded: s.grounded, coyote: s.coyote, jumpBuffer: s.jumpBuffer, swim: s.swim })) {
+        s.vy = PLAYER.jumpSpeed; s.grounded = false; s.coyote = 0; s.jumpBuffer = 0; s.jumpHeld = true;
+        AudioSys.burst(500, 0.07, 0.12);
+      }
+      if (s.jumpHeld) { s.vy = jumpCutVelocity(s.vy, true, !!keys.Space); if (!keys.Space) s.jumpHeld = false; }
+      s.vy = Math.max(-28, s.vy - PLAYER.gravity * dtFixed);
     }
     const fallSpeed = s.vy;
     const half = SIZE_M() / 2 - 8;
+    const centerH = capsuleCenterHeight(s.crouchBlend);
 
     if (playerPhys) {
+      playerPhys.setCapsuleHalfHeight(capsuleHalfHeight(s.crouchBlend));
       const desired = { x: mx * s.speed * dtFixed, y: s.vy * dtFixed, z: -mz * s.speed * dtFixed };
       playerPhys.cc.computeColliderMovement(playerPhys.col, desired);
       const mv = playerPhys.cc.computedMovement();
@@ -948,9 +982,9 @@ function physicsStep(dtFixed) {
       const cx3 = clamp(nx, -half, half), cz3 = clamp(nz, -half, half);
       // Safety floor guard: never fall below world terrain!
       const cXZ = fromThree(cx3, cz3);
-      const cy3 = Math.max(ny, groundYAt(cXZ.x, cXZ.z) + 0.92);
+      const cy3 = Math.max(ny, groundYAt(cXZ.x, cXZ.z) + centerH);
       playerPhys.rb.setNextKinematicTranslation({ x: cx3, y: cy3, z: cz3 });
-      s.x = cXZ.x; s.z = cXZ.z; s.y = cy3 - 0.92;
+      s.x = cXZ.x; s.z = cXZ.z; s.y = cy3 - centerH;
     } else {
       // No Rapier: move on the terrain surface and slide against buildings/trees
       const p3 = toThree(s.x, s.z);
@@ -964,6 +998,14 @@ function physicsStep(dtFixed) {
       s.x = cXZ.x; s.z = cXZ.z; s.y = ny;
     }
 
+    // Coyote time: keep the jump available briefly after walking off a ledge
+    if (s.grounded) s.coyote = PLAYER.coyoteTime; else s.coyote = Math.max(0, s.coyote - dtFixed);
+    // Landing dip (visual knee bend + camera dip) scales with impact speed
+    if (s.grounded && fallSpeed < -4.0) {
+      s.landDip = Math.min(1, Math.max(s.landDip, landingDip(fallSpeed)));
+      if (fallSpeed >= -9.0) AudioSys.burst(300, 0.06, 0.06, 'lowpass');
+    }
+
     // Fall-impact damage on landing
     if (s.grounded && fallSpeed < -9.0) {
       const dmg = fallDamage(-fallSpeed);
@@ -973,6 +1015,8 @@ function physicsStep(dtFixed) {
         showToast(`Hard landing (-${dmg} HP)`, 2.0);
       }
     }
+
+    s.landDip = Math.max(0, s.landDip - dtFixed * 5.0);
 
     // Stamina
     s.timeSinceSprint += dtFixed;
@@ -985,7 +1029,8 @@ function physicsStep(dtFixed) {
     if (s.health <= 0) {
       const sp = W.spawns.player, sp3 = toThree(sp[0], sp[1]);
       s.x = sp[0]; s.z = sp[1]; s.y = groundYAt(sp[0], sp[1]); s.vy = 0; s.health = 60; s.stamina = 40; s.grounded = true; s.speed = 0;
-      if (playerPhys) playerPhys.rb.setNextKinematicTranslation({ x: sp3.x, y: s.y + 0.95, z: sp3.z });
+      s.crouch = false; s.crouchBlend = 0; s.landDip = 0; s.sprintBlend = 0; s.jumpHeld = false;
+      if (playerPhys) playerPhys.rb.setNextKinematicTranslation({ x: sp3.x, y: s.y + PLAYER.centerStand, z: sp3.z });
       G.money = Math.max(0, G.money - 50);
       showToast('You collapsed — treated at the city clinic (-$50)', 3.2);
       updateMissionHUD();
@@ -1128,7 +1173,7 @@ function updateVisualEntities(dt) {
     playerObj.rotation.set(0, headingThree(s.yaw), 0);
     if (playerObj.userData.shadow) playerObj.userData.shadow.visible = !s.swim;
     if (s.speed > 0.1) s.walkPhase += dt * s.speed * (s.swim ? 1.5 : 2.3);
-    animateCharacter(playerObj, { phase: s.walkPhase, speedRatio: s.speed / 8.0, crouch: s.crouch, swim: s.swim, airborne: !s.grounded && !s.swim, time: simTime });
+    animateCharacter(playerObj, { phase: s.walkPhase, speedRatio: s.speed / 8.0, crouch: s.crouch, crouchBlend: s.crouchBlend, landDip: s.landDip, swim: s.swim, airborne: !s.grounded && !s.swim, time: simTime });
     if (s.speed > 0.1 && (s.grounded || s.swim)) {
       s.stepAcc += s.speed * dt;
       if (s.stepAcc > (s.crouch ? 1.15 : (s.speed > 6 ? 3.2 : 2.15))) {
@@ -1286,16 +1331,21 @@ function updateWorld(dt) {
 
 function updateCamera(dt) {
   const f = playerState.inVehicle || playerState;
-  if (firstPerson && !playerState.inVehicle) {
-    const base = toThree(f.x, f.z);
-    const eye = f.y + (f.crouch ? 1.05 : 1.62);
-    const cp = Math.cos(camPitch);
-    camera.position.set(base.x, eye, base.z);
-    camera.lookAt(base.x - Math.sin(camYaw) * cp, eye - Math.sin(camPitch), base.z - Math.cos(camYaw) * cp);
-    return;
-  }
-  const fy = playerState.inVehicle ? groundYAt(f.x, f.z) + 1.8 : playerState.y + (playerState.crouch ? 1.25 : 1.75);
+  // Smooth first/third person transition (never snaps)
+  fpBlend = approach(fpBlend, (firstPerson && !playerState.inVehicle) ? 1 : 0, dt / PLAYER.fpTransitionTime);
+  const blend = smoothstep(0, 1, fpBlend);
+  const cb = playerState.crouchBlend || 0;
+  const dip = (playerState.landDip || 0) * 0.26;
+
+  // Field of view: sprint kick on foot, small speed kick in vehicles
+  let targetFov = sprintFov(PLAYER.baseFov, playerState.sprintBlend || 0);
+  if (playerState.inVehicle) targetFov = PLAYER.baseFov + 5 * clamp(Math.abs(playerState.inVehicle.speed) / 34, 0, 1);
+  const nf = approach(camera.fov, targetFov, dt * 38);
+  if (Math.abs(nf - camera.fov) > 0.001) { camera.fov = nf; camera.updateProjectionMatrix(); }
+  if (playerObj) playerObj.visible = !playerState.inVehicle && fpBlend < 0.6;
+
   const base = toThree(f.x, f.z);
+  const fy = playerState.inVehicle ? groundYAt(f.x, f.z) + 1.8 : playerState.y + lerp(1.75, 1.25, cb) - dip;
   const dist = playerState.inVehicle ? camDist * 1.45 : camDist;
   const tX = base.x + Math.sin(camYaw) * Math.cos(camPitch) * dist;
   const tZ = base.z + Math.cos(camYaw) * Math.cos(camPitch) * dist;
@@ -1316,7 +1366,23 @@ function updateCamera(dt) {
   }
   const cx3 = base.x + dx * hitT, cz3 = base.z + dz * hitT, cc = fromThree(cx3, cz3);
   const minY = groundYAt(clamp(cc.x, 0, SIZE_M()), clamp(cc.z, 0, SIZE_M())) + 1.05;
-  camera.position.set(cx3, Math.max(L.y, minY), cz3); camera.lookAt(base.x, fy, base.z);
+  _camTP.set(cx3, Math.max(L.y, minY), cz3);
+  _camLookTP.set(base.x, fy, base.z);
+
+  if (blend <= 0.0001) {
+    camera.position.copy(_camTP);
+    camera.lookAt(_camLookTP);
+    return;
+  }
+  // First-person eye (crouch blend + landing dip), look along the aim direction
+  const dir = aimDirection(camYaw, camPitch);
+  _camFP.set(base.x, playerState.y + eyeHeight(cb) - dip, base.z);
+  _aim.set(dir.x, dir.y, dir.z);
+  _camLookFP.copy(_camFP).addScaledVector(_aim, 10);
+  _camPos.copy(_camTP).lerp(_camFP, blend);
+  _camLookTP.lerp(_camLookFP, blend);
+  camera.position.copy(_camPos);
+  camera.lookAt(_camLookTP);
 }
 
 // ------------------------------------------------------------------ HUD, compass & maps
@@ -1384,6 +1450,7 @@ function updateHUD(dt) {
   $('zoneTag').textContent = zoneName;
   $('fpsTag').textContent = `${Math.round(fpsDisplay)} FPS`;
   $('physTag').textContent = phys ? 'Rapier 3D ON' : 'Physics fallback';
+  $('crosshair').style.display = (firstPerson && !playerState.inVehicle && !G.paused && !G.menuOpen && !G.modalOpen) ? 'block' : 'none';
 
   const it = nearestInteractable(), promptEl = $('prompt');
   if (!G.paused && !G.menuOpen && !G.modalOpen) {
@@ -1528,6 +1595,13 @@ function renderFrame() {
   else { renderer.setRenderTarget(null); renderer.render(scene, camera); }
 }
 
+// Deterministic test hooks: set a key state and advance the simulation without requestAnimationFrame.
+window.__BLOODWORLD_KEY__ = (code, down) => { keys[code] = !!down; };
+window.__BLOODWORLD_TICK__ = (frames = 1, dt = FIXED_DT) => {
+  for (let i = 0; i < frames; i++) { physicsStep(dt); simTime += dt; updateVisualEntities(dt); updateWorld(dt); updateCamera(dt); updateHUD(dt); }
+  return window.__BLOODWORLD_STATE__();
+};
+
 // Render benchmark: forces GPU completion with a 1px readback so the timing is real.
 window.__BLOODWORLD_BENCH__ = (frames = 20) => {
   const gl = renderer.getContext();
@@ -1562,7 +1636,14 @@ window.__BLOODWORLD_STATE__ = () => ({
   doorsCount: citySys?.doors.length || 0,
   hour: G.hour, weather: G.weather, wetness: G.wetness, money: G.money,
   missionIndex: G.missionIndex,
-  player: playerState ? { x: +playerState.x.toFixed(1), y: +playerState.y.toFixed(1), z: +playerState.z.toFixed(1), grounded: playerState.grounded, inVehicle: playerState.inVehicle?.kind || null } : null,
+  player: playerState ? {
+    x: +playerState.x.toFixed(1), y: +playerState.y.toFixed(1), z: +playerState.z.toFixed(1),
+    grounded: playerState.grounded, inVehicle: playerState.inVehicle?.kind || null,
+    speed: +playerState.speed.toFixed(2), crouch: !!playerState.crouch, crouchBlend: +(playerState.crouchBlend || 0).toFixed(2),
+    health: Math.round(playerState.health), stamina: Math.round(playerState.stamina),
+    fov: +camera.fov.toFixed(1), firstPerson, fpBlend: +fpBlend.toFixed(2),
+    capsuleHalfHeight: +capsuleHalfHeight(playerState.crouchBlend || 0).toFixed(2),
+  } : null,
 });
 
 (async function boot() {

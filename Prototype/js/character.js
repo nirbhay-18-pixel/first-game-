@@ -96,7 +96,7 @@ export function makeCharacter(TEX, { shirt = 0x315c8c, skin = 0xd69f74, pants = 
   return g;
 }
 
-export function animateCharacter(obj, { phase = 0, speedRatio = 0, crouch = false, swim = false, airborne = false, time = 0 } = {}) {
+export function animateCharacter(obj, { phase = 0, speedRatio = 0, crouch = false, crouchBlend = null, swim = false, airborne = false, landDip = 0, time = 0 } = {}) {
   const u = obj.userData; if (!u || !u.legL) return;
   const amp = swim ? 0.58 : (speedRatio > 0.02 ? (crouch ? 0.42 : 0.35 + speedRatio * 0.6) : 0);
   const s = Math.sin(phase) * amp;
@@ -133,5 +133,17 @@ export function animateCharacter(obj, { phase = 0, speedRatio = 0, crouch = fals
     u.armL.sh.rotation.x = -s * 0.78; u.armR.sh.rotation.x = s * 0.78;
     u.armL.elbow.rotation.x = -0.18 - Math.max(0, s * 0.55);
     u.armR.elbow.rotation.x = -0.18 - Math.max(0, -s * 0.55);
+  }
+  // Smooth crouch transition: pull hips/torso toward the crouch pose as the blend rises
+  const cb = typeof crouchBlend === 'number' ? Math.max(0, Math.min(1, crouchBlend)) : (crouch ? 1 : 0);
+  if (cb > 0 && !swim) {
+    const targetHip = 0.64 + Math.abs(c) * 0.03;
+    u.hips.position.y = u.hips.position.y + (targetHip - u.hips.position.y) * cb;
+    u.torso.rotation.x = u.torso.rotation.x + (0.32 - u.torso.rotation.x) * cb;
+  }
+  // Landing dip: brief knee bend when touching down
+  if (landDip > 0.001 && !swim) {
+    u.hips.position.y -= landDip * 0.2;
+    u.torso.rotation.x += landDip * 0.16;
   }
 }

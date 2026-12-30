@@ -117,3 +117,26 @@ Changes:
 | Frame time in preview browser (Intel UHD Graphics via ANGLE, NOT the RTX 4050) | `__BLOODWORLD_BENCH__` steady readings | Low 32.9 ms (30 fps) @1400×787 · Medium 47.1 ms @1700×956 · High 67.5 ms (15 fps) @2000×1125 · Ultra 60.3 ms @2003×1125–2500×1406 |
 
 Honest limits: the preview browser on this machine runs on the **Intel UHD integrated GPU**, not the RTX 4050, so these frame times are a lower bound and do not verify the 60 FPS target on the target laptop GPU. The local browser tab also pauses `requestAnimationFrame`, so frame timing was measured with the synchronous readback benchmark instead of the in-game FPS counter. On the integrated GPU the pipeline is fill-rate bound (frame time scales with pixel count), so Medium is the safer default there; High (pixel ratio 1.0) remains the default for the RTX 4050.
+
+## Phase C — Advanced player system (2026-12-30)
+
+Changes:
+- **Player rules module (`Prototype/js/player.js`)**: pure, Node-tested constants and functions for capsule sizes, eye heights, movement speeds, acceleration, jump buffer/coyote/cut, landing dip, sprint FOV and first-person aim ray picking.
+- **Smooth crouching + capsule resize**: `crouchBlend` interpolates over 0.16 s. With Rapier, the capsule half-height is resized every physics step (`setCapsuleHalfHeight`, 0.55 → 0.22) and the body centre moves down to keep feet planted. Standing up is blocked when a raycast finds no headroom (`hasHeadroom`). Swim auto-crouches.
+- **Movement**: ground/air acceleration split (sprint 26, walk 18, crouch 14, air 6; ground deceleration 30, air 2.5), slower backpedal (0.78×) and strafing (0.9×), slightly tighter strafe in first person. Crouch overrides sprint. Character rig blends crouch pose and landing dip.
+- **Jump and landing**: jump buffer (0.12 s) + coyote time (0.12 s), variable jump height when Space is released early, fresh-press requirement (holding Space no longer auto-jumps), landing dip (knee bend + camera dip) scaled by impact speed, landing thud sound below the hard-damage threshold. Fall damage rules are unchanged.
+- **Sprint FOV**: field of view eases from 60° up to 68° while sprinting; vehicles get a small +5° speed kick. Projection matrix updates only when FOV changes.
+- **Smooth camera transitions**: first/third-person toggle now blends camera position and look target over 0.22 s instead of snapping. First-person pitch range extends to ±1.15 rad so the player can look up. Camera keeps building collision in third person.
+- **First-person interaction aiming**: in first person the interaction prompt uses the aim ray from the camera (`pickAimTarget`, max 6.5 m, target radii 1.15 m / 2.1 m for vehicles) before falling back to proximity. A centre crosshair shows only in first person.
+- **Debug hooks**: `__BLOODWORLD_KEY__(code, down)` and `__BLOODWORLD_TICK__(frames)` advance the simulation deterministically for automated QA.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Syntax check (all modules + index module) | `node --check` | ✅ pass |
+| Phase C tests (`Tests/phase4.test.mjs`) | `node --test Tests/phase4.test.mjs` | ✅ 8/8 (capsule blend, speeds, acceleration, jump rules, landing dip/FOV, aim ray) |
+| Live simulation via `__BLOODWORLD_TICK__` (Rapier 3D ON) | Start game at city spawn | ✅ walk settles at 4.8 m/s (6.63 m in 90 frames from rest); sprint 8.2 m/s with FOV 68° and stamina drain; crouch speed 2.1 m/s with capsule half-height 0.55 → 0.22 and blend 1 → 0; jump rises 0.9 m and lands grounded at the same height; holding Space did not auto-jump again after landing |
+| First/third person blend | Tick + screenshot | ✅ fpBlend 0 → 0.3 → 1 over ~0.45 s; crosshair shown in first person and hidden in third person; first-person screenshot shows eye-height view with no body clipping |
+| Console / network | Preview browser logs | ✅ 0 console errors, 0 failed requests |
+| All test suites | worldgen + prototype + phase2 + phase3 + phase4 | ✅ 47/47 |
+
+Not verified live: the first-person interaction *ray* path in the running game (targets were not lined up in front of the spawn), and the headroom check for standing under a low ceiling. Both are covered by unit tests and code inspection only. Walking on stairs/steep slopes was not re-tested in this pass.

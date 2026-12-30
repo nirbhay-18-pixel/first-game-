@@ -66,7 +66,7 @@ export async function initPhysicsWorld({ sizeM, SEG, gridY, bridgeZones, staticB
 
   // 5) Kinematic Character Controller for player (capsule + wall slide + autostep + dynamic impulse pushing!)
   function createPlayerController(startPos) {
-    const rb = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(startPos.x, startPos.y + 0.95, startPos.z));
+    const rb = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(startPos.x, startPos.y + 0.91, startPos.z));
     const col = world.createCollider(RAPIER.ColliderDesc.capsule(0.55, 0.36).setFriction(0.4), rb);
     const cc = world.createCharacterController(0.06);
     cc.setUp({ x: 0, y: 1, z: 0 });
@@ -76,7 +76,19 @@ export async function initPhysicsWorld({ sizeM, SEG, gridY, bridgeZones, staticB
     cc.setMinSlopeSlideAngle((58 * Math.PI) / 180);
     cc.setApplyImpulsesToDynamicBodies(true);
     cc.setCharacterMass(78);
-    return { rb, col, cc };
+    // Phase C: resize the capsule when crouching (half-height of the cylinder part only)
+    function setCapsuleHalfHeight(halfHeight) {
+      const h = Math.max(0.1, Math.min(0.6, halfHeight));
+      if (Math.abs((col.halfHeight ? col.halfHeight() : h) - h) > 0.002) col.setHalfHeight(h);
+    }
+    // True when there is room to stand up (no ceiling right above the crouched capsule)
+    function hasHeadroom() {
+      const t = rb.translation();
+      const ray = new RAPIER.Ray({ x: t.x, y: t.y, z: t.z }, { x: 0, y: 1, z: 0 });
+      const hit = world.castRay(ray, 1.34, true, undefined, undefined, col, rb);
+      return !hit;
+    }
+    return { rb, col, cc, setCapsuleHalfHeight, hasHeadroom };
   }
 
   // 6) Dynamic Raycast Vehicle Controller (real mass, spring-damper suspension, steering, brakes, tire friction!)
