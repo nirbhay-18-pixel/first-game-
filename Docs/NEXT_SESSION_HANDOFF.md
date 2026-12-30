@@ -14,8 +14,9 @@ Last updated: 2026-12-30 (end of the Phase B → H autonomous session).
   - `8d672e6` Phase E — `feat(vehicles): improve vehicle physics and damage`
   - `9dbf968` Phase F — `feat(ai): improve NPC navigation and behaviour`
   - `5d154cd` Phase G — `feat(gameplay): expand world and gameplay systems`
-  - Phase H — `perf(game): final optimization and quality assurance` (this commit; hash in `git log -1`; a small follow-up commit records the hash in this file)
-- Latest pushed commit before Phase H: `5d154cd`. All earlier milestones were pushed and verified with `git log origin/main`.
+  - `d317bf6` Phase H — `perf(game): final optimization and quality assurance`
+  - follow-up docs commit — records `d317bf6` in this handoff (`git log -1`)
+- Latest pushed milestone commit: `d317bf6` (Phase H). All milestones were pushed to `origin main` and verified with `git log origin/main`.
 - Working tree: clean after the Phase H commits.
 
 ## What is in the repo now
