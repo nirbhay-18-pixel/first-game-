@@ -33,6 +33,30 @@
   - Fixed `FLinearColor::MakeRandomSeededColour` → `FLinearColor::FromSRGBColor(FColor::MakeRandomSeededColor(...))` in `BloodNPCCharacter.cpp`.
   - Removed erroneous `const` qualifiers on `UStaticMesh*` / `UMaterialInterface*` passed to mutating Unreal setters across `BloodWorldLoader.cpp`, `BloodPlayerCharacter.cpp`, `BloodVehiclePawn.cpp`, `BloodEnvironmentController.cpp`, `BloodCheckpoint.cpp`, and `BloodNPCCharacter.cpp`.
 
+## PBR Graphics & Rapier 3D Physics Overhaul (2026-12-30)
+
+Modularized into `Prototype/js/`:
+- `textures.js` — procedural PBR albedo + Sobel normal + roughness + alpha-cutout broadleaf/pine/grass cards (no external URLs).
+- `sky.js` — atmospheric sky dome shader with procedural clouds, sun/moon/stars, cool sky-bounce fill light, and `PMREMGenerator` environment reflections.
+- `terrain.js` — `MeshStandardMaterial` `onBeforeCompile` multi-material splat terrain shader (dual-scale anti-tiling blending of grass, dry grass, dirt/soil, rock, and slope rock; urban meadow/dirt breakup; dynamic wetness) + normal-mapped asphalt roads & concrete bridges.
+- `vegetation.js` — branched broadleaf oak/maple trees and drooping pine conifers using alpha-cutout leaf/bough cards (no sphere trees), instanced boulders, fallen logs, and 6k–24k quality-scaled wind-swaying grass tufts with distance shrink/cull.
+- `buildings.js` — normal/roughness-mapped glass curtain-wall, brick, apartment, house, and barn facades with balconies, cornices, rooftop penthouses, tiled city avenues with crosswalks, central fountain plaza, and an **enterable City Supply Safehouse** with hollow 4-wall physics and interactive hinged swinging door (`E`).
+- `character.js` — sculpted articulated humanoid rig (procedural interim placeholder awaiting licensed Mixamo/glTF asset) with cap, utility jacket/vest, backpack/bedroll, rounded capsule limbs, boots, and idle/walk/run/crouch/jump/swim animation.
+- `vehicles.js` — detailed car and motorcycle meshes with wheel suspension pivots, headlights (`L` + auto-night), and brake lights.
+- `water.js` — horizontal GLSL flowing river shader with Fresnel sky reflection, depth tint, sun glint, and shoreline foam.
+- `physics.js` — real **Rapier 3D 0.14.0** WASM (`@dimforge/rapier3d-compat`): exact `heightfield` terrain collider, static building/bridge/tree/rock/safehouse colliders, `KinematicCharacterController` (wall slide, autostep, slope climb, impulse pushing), `DynamicRayCastVehicleController` (spring-damper suspension, wheel raycasts, engine/brake/steer/friction), interactive hinged door collider, and grabbable/throwable dynamic rigid-body crates/barrels/ball (`G`).
+
+| Check | Result |
+|---|---|
+| Syntax check (`Prototype/js/*.js` + `Prototype/index.html`) | ✅ all 9 modules + entry script pass `node --check` |
+| Node worldgen + prototype tests | ✅ `24/24` pass |
+| Live browser QA (`http://localhost:8123/Prototype/`, `1280x720`) | ✅ `0` console/WebGL errors, `0` failed requests (`11/11` local + Rapier WASM), **`Rapier 3D ON`**, `33–48 FPS` in sandboxed browser view (42–46 FPS active play); verified rich green/dry-grass PBR terrain, crisp dashed asphalt avenues, branched alpha-cutout trees, grass tufts, textured buildings, `"G — Grab barrel_red"` prompt, wall/ground collision, jumping, World Map (`M`), and unclipped controls bar |
+
+### Honest remaining limitations
+- Not photorealistic PUBG/UE5 Nanite+Lumen quality yet: procedural textures and the sculpted humanoid rig are interim assets until UE 5.4, VS 2022, Blender, and licensed character/environment assets are installed.
+- Vehicles, NPCs, and buildings use the Three.js runtime; Unreal C++ compilation remains blocked on missing UE 5.4 + VS 2022.
+- The enterable safehouse door faces the plaza (`+X` east), so spawning on the west side shows its back wall first — player can walk around to the east entrance and press `E` to enter.
+
 ## Not yet verifiable (requires UE 5.4 + VS 2022 install)
 
 - Unreal C++ compilation (expected minor first-boot fixes: includes, API adjustments).
