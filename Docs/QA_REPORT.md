@@ -57,6 +57,29 @@ Modularized into `Prototype/js/`:
 - Vehicles, NPCs, and buildings use the Three.js runtime; Unreal C++ compilation remains blocked on missing UE 5.4 + VS 2022.
 - The enterable safehouse door faces the plaza (`+X` east), so spawning on the west side shows its back wall first — player can walk around to the east entrance and press `E` to enter.
 
+## Phase 2 — Phase A fixes and verification (2026-12-30)
+
+See `Docs/PHASE_2_AUDIT.md` for the full audit.
+
+Changes made in this pass:
+- Vendored Three.js 0.160.0 (`Prototype/vendor/three.module.js`) and Rapier 3D 0.14.0 (`Prototype/vendor/rapier.es.js`). Import map and `physics.js` now load local files; no CDN at run time.
+- Added terrain-kinematic player fallback and simple vehicle fallback when Rapier WASM is unavailable, so the game stays playable.
+- Added fall-impact damage with collapse/respawn at the city clinic (-$50), and vehicle collision-impact damage with reduced power below 30 HP and a wrecked state at 0 HP (rules in `Prototype/js/stats.js`).
+- Added first-person camera toggle (`V`); player mesh is hidden on foot while in first person.
+- Player movement now accelerates and decelerates smoothly instead of snapping to target speed.
+- Fixed held/thrown prop forward vector (was flipping Z); NPCs now also collide with tree trunks.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Prototype syntax (`Prototype/js/*.js`, index module) | `node --check` | ✅ pass |
+| BloodCore generator tests | `node --test BloodCore/reference-generator/tests/worldgen.test.mjs` | ✅ 9/9 |
+| Prototype tests | `node --test Tests/prototype.test.mjs` | ✅ 15/15 |
+| Phase 2 tests (damage rules, offline deps, wiring) | `node --test Tests/phase2.test.mjs` | ✅ 7/7 |
+| Local serving | `node scripts/serve.mjs 8123` + HTTP GET | ✅ `/Prototype/`, both vendor files, `stats.js`, `world.json` all 200 |
+| Live browser run (`http://localhost:8123/Prototype/`, 552×792 viewport) | Local preview browser | ✅ 0 console errors, 0 failed requests, all 13 requests local; `Rapier 3D ON`; 54–56 FPS; New Game loaded; `W` moved player 5.19 m in 1.2 s while grounded; `V` switched to first-person (camera at eye height, no body clipping) |
+
+Not verified in the browser this pass: fall-damage event, vehicle crash damage, and the no-WASM fallback path were checked by unit tests and code inspection only; they were not triggered live in the running game. Unreal C++ still cannot be compiled on this machine.
+
 ## Not yet verifiable (requires UE 5.4 + VS 2022 install)
 
 - Unreal C++ compilation (expected minor first-boot fixes: includes, API adjustments).

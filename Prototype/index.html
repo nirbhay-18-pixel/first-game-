@@ -194,7 +194,7 @@
   <div id="prompt" class="hud"></div>
   <div id="dialogue" class="hud card"><div id="dlgSpeaker"></div><div id="dlgLine"></div></div>
   <div id="controlsHint" class="hud">
-    <b>WASD</b> Move · <b>Shift</b> Sprint · <b>Space</b> Jump · <b>C</b> Crouch · <b>E</b> Interact · <b>G</b> Grab · <b>M</b> Map · <b>I</b> Inv · <b>Esc</b> Pause
+    <b>WASD</b> Move · <b>Shift</b> Sprint · <b>Space</b> Jump · <b>C</b> Crouch · <b>V</b> 1st/3rd person · <b>E</b> Interact · <b>G</b> Grab · <b>M</b> Map · <b>I</b> Inv · <b>Esc</b> Pause
   </div>
 </div>
 
@@ -222,7 +222,7 @@
     <div id="controlsBlock" class="hidden" style="font-size:12.5px;color:#c2d4ec;line-height:1.6;margin-top:8px;">
       <b>On Foot:</b> WASD move · Shift sprint · Space jump · C crouch · E interact/door/vehicle · G grab/throw physics prop · F eat snack<br>
       <b>Driving:</b> W/S throttle/reverse · A/D steer · Space brake · L headlights · H horn · E exit<br>
-      <b>Camera &amp; UI:</b> Drag mouse orbit · Wheel zoom · M world map · I/Tab inventory · Esc pause
+      <b>Camera &amp; UI:</b> Drag mouse orbit · Wheel zoom · V first/third person · M world map · I/Tab inventory · Esc pause
     </div>
     <button id="btnQuit">Quit</button>
     <div id="statusMsg"></div>
@@ -292,7 +292,7 @@
 </div>
 
 <script type="importmap">
-{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+{"imports":{"three":"./vendor/three.module.js"}}
 </script>
 
 <script type="module">
@@ -306,6 +306,7 @@ import { buildBuildingsAndCity } from './js/buildings.js';
 import { makeCharacter, animateCharacter } from './js/character.js';
 import { makeVehicleMesh } from './js/vehicles.js';
 import { initPhysicsWorld } from './js/physics.js';
+import { fallDamage, vehicleImpactDamage, vehiclePowerFactor } from './js/stats.js';
 
 // ------------------------------------------------------------------ utils
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -714,6 +715,7 @@ const loadFromSlot = i => { try { const s = JSON.parse(localStorage.getItem(slot
 // ------------------------------------------------------------------ input & interactions
 const keys = {};
 let camYaw = -0.98, camPitch = 0.24, camDist = 9.0;
+let firstPerson = false;
 let dragging = false, lastMX = 0, lastMY = 0;
 
 addEventListener('keydown', e => {
@@ -726,6 +728,11 @@ addEventListener('keydown', e => {
   if (G.paused || G.modalOpen) return;
   if (e.code === 'KeyE') tryInteract();
   if (e.code === 'KeyG') toggleGrabProp();
+  if (e.code === 'KeyV' && playerState && !playerState.inVehicle) {
+    firstPerson = !firstPerson;
+    playerObj.visible = !firstPerson;
+    showToast(firstPerson ? 'First-person view' : 'Third-person view', 1.4);
+  }
   if (e.code === 'KeyF') useSnack();
   if (e.code === 'KeyL' && playerState?.inVehicle) {
     playerState.inVehicle.lightsOn = !playerState.inVehicle.lightsOn;
@@ -757,6 +764,16 @@ function collideBuildings2D(pos, radius) {
   pos.x = clamp(pos.x, 8, SIZE_M() - 8); pos.z = clamp(pos.z, 8, SIZE_M() - 8);
   return pos;
 }
+function collideStatic2D(pos, radius) {
+  const p = collideBuildings2D(pos, radius);
+  if (vegSys) {
+    for (const t of vegSys.treeColliders) {
+      const dx = p.x - t.x, dz = p.z - t.z, min = t.r + radius, d = Math.hypot(dx, dz);
+      if (d < min && d > 1e-4) { p.x = t.x + (dx / d) * min; p.z = t.z + (dz / d) * min; }
+    }
+  }
+  return p;
+}
 
 const ROLE_LINES = {
   shopkeeper: ['Welcome! Snacks are $15 — press F to eat anytime.', 'Check out the supply safehouse across the plaza — press E on the door to enter!', 'Repairs are at the highway petrol pump ($100).'],
@@ -776,7 +793,7 @@ function toggleGrabProp() {
   if (!phys || playerState.inVehicle) return;
   if (heldProp) {
     // Drop / gently throw forward!
-    const fx = Math.sin(playerState.yaw), fz = -Math.cos(playerState.yaw);
+    const fx = Math.sin(playerState.yaw), fz = Math.cos(playerState.yaw);
     heldProp.rb.setBodyType(phys.RAPIER.RigidBodyType.Dynamic, true);
     heldProp.rb.setLinvel({ x: fx * 8.5, y: 3.4, z: fz * 8.5 }, true);
     showToast('Threw ' + heldProp.kind, 1.4); AudioSys.blip(480, 0.08);
@@ -852,7 +869,7 @@ function exitVehicle() {
   playerState.x = clamp(v.x + rx * 3.1, 8, SIZE_M() - 8); playerState.z = clamp(v.z + rz * 3.1, 8, SIZE_M() - 8);
   playerState.y = groundYAt(playerState.x, playerState.z); playerState.vy = 0;
   if (playerPhys) { const p3 = toThree(playerState.x, playerState.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + 0.95, z: p3.z }); }
-  playerObj.visible = true; $('vehinfo').style.display = 'none'; AudioSys.setEngine(0, false);
+  playerObj.visible = !firstPerson; $('vehinfo').style.display = 'none'; AudioSys.setEngine(0, false);
 }
 
 // ------------------------------------------------------------------ FIXED 60 Hz PHYSICS STEP
@@ -867,53 +884,77 @@ function physicsStep(dtFixed) {
   // 2) Held prop follows in front of player
   if (heldProp && !playerState.inVehicle) {
     const p3 = toThree(playerState.x, playerState.z);
-    const fx = Math.sin(playerState.yaw), fz = -Math.cos(playerState.yaw);
+    const fx = Math.sin(playerState.yaw), fz = Math.cos(playerState.yaw);
     heldProp.rb.setNextKinematicTranslation({ x: p3.x + fx * 1.45, y: playerState.y + 1.25, z: p3.z + fz * 1.45 });
   }
 
-  // 3) Player KinematicCharacterController step
+  // 3) Player step: Rapier KinematicCharacterController, or terrain-kinematic fallback when WASM is unavailable
   const s = playerState;
-  if (!s.inVehicle && playerPhys) {
+  if (!s.inVehicle) {
     const fwdIn = ((keys.KeyW || keys.ArrowUp) ? 1 : 0) - ((keys.KeyS || keys.ArrowDown) ? 1 : 0);
     const rightIn = ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
     const crouch = !!(keys.KeyC || keys.ControlLeft); s.crouch = crouch;
     const sprintHeld = !!(keys.ShiftLeft || keys.ShiftRight) && !s.exhausted && !crouch && (fwdIn !== 0 || rightIn !== 0);
-    const baseSpeed = s.swim ? 3.8 : (crouch ? 2.1 : (sprintHeld ? 8.2 : 4.8));
 
     const lookCX = -Math.sin(camYaw), lookCZ = Math.cos(camYaw);
     const rightCX = Math.cos(camYaw), rightCZ = Math.sin(camYaw);
     let mx = lookCX * fwdIn + rightCX * rightIn, mz = lookCZ * fwdIn + rightCZ * rightIn;
     const ml = Math.hypot(mx, mz), moving = ml > 0.01;
     if (moving) { mx /= ml; mz /= ml; s.yaw = lerpAngle(s.yaw, Math.atan2(mx, mz), Math.min(1, dtFixed * 12)); }
-    s.speed = moving ? baseSpeed : 0;
+    s.swim = inWater(s.x, s.z);
+    const baseSpeed = s.swim ? 3.8 : (crouch ? 2.1 : (sprintHeld ? 8.2 : 4.8));
+    // Smooth acceleration toward target speed (no instant velocity snap)
+    const targetSpeed = moving ? baseSpeed : 0;
+    s.speed = s.speed < targetSpeed ? Math.min(targetSpeed, s.speed + (sprintHeld ? 26 : 18) * dtFixed) : Math.max(targetSpeed, s.speed - 30 * dtFixed);
 
     // Gravity / swimming vertical velocity
-    s.swim = inWater(s.x, s.z);
     if (s.swim) {
       const targetY = WATER_Y - 0.55 + Math.sin(simTime * 2.5) * 0.06;
-      const curPos = playerPhys.rb.translation();
-      s.vy = (targetY + 0.95 - curPos.y) * 5.0;
+      const curY = playerPhys ? playerPhys.rb.translation().y : s.y + 0.95;
+      s.vy = (targetY + 0.95 - curY) * 5.0;
     } else {
       if (s.grounded && keys.Space) { s.vy = 6.6; s.grounded = false; AudioSys.burst(500, 0.07, 0.12); }
       s.vy = Math.max(-28, s.vy - 19.6 * dtFixed);
     }
-
-    const desired = { x: mx * s.speed * dtFixed, y: s.vy * dtFixed, z: -mz * s.speed * dtFixed };
-    playerPhys.cc.computeColliderMovement(playerPhys.col, desired);
-    const mv = playerPhys.cc.computedMovement();
-    s.grounded = playerPhys.cc.computedGrounded();
-    if (s.grounded && s.vy < 0) s.vy = 0;
-
-    const cur = playerPhys.rb.translation();
-    const nx = cur.x + mv.x, ny = cur.y + mv.y, nz = cur.z + mv.z;
+    const fallSpeed = s.vy;
     const half = SIZE_M() / 2 - 8;
-    const cx3 = clamp(nx, -half, half), cz3 = clamp(nz, -half, half);
-    // Safety floor guard: never fall below world terrain!
-    const cXZ = fromThree(cx3, cz3);
-    const minY = groundYAt(cXZ.x, cXZ.z) + 0.92;
-    const cy3 = Math.max(ny, minY);
-    playerPhys.rb.setNextKinematicTranslation({ x: cx3, y: cy3, z: cz3 });
-    s.x = cXZ.x; s.z = cXZ.z; s.y = cy3 - 0.92;
+
+    if (playerPhys) {
+      const desired = { x: mx * s.speed * dtFixed, y: s.vy * dtFixed, z: -mz * s.speed * dtFixed };
+      playerPhys.cc.computeColliderMovement(playerPhys.col, desired);
+      const mv = playerPhys.cc.computedMovement();
+      s.grounded = playerPhys.cc.computedGrounded();
+      if (s.grounded && s.vy < 0) s.vy = 0;
+      const cur = playerPhys.rb.translation();
+      const nx = cur.x + mv.x, ny = cur.y + mv.y, nz = cur.z + mv.z;
+      const cx3 = clamp(nx, -half, half), cz3 = clamp(nz, -half, half);
+      // Safety floor guard: never fall below world terrain!
+      const cXZ = fromThree(cx3, cz3);
+      const cy3 = Math.max(ny, groundYAt(cXZ.x, cXZ.z) + 0.92);
+      playerPhys.rb.setNextKinematicTranslation({ x: cx3, y: cy3, z: cz3 });
+      s.x = cXZ.x; s.z = cXZ.z; s.y = cy3 - 0.92;
+    } else {
+      // No Rapier: move on the terrain surface and slide against buildings/trees
+      const p3 = toThree(s.x, s.z);
+      const nx3 = clamp(p3.x + mx * s.speed * dtFixed, -half, half);
+      const nz3 = clamp(p3.z - mz * s.speed * dtFixed, -half, half);
+      const cXZ = collideStatic2D(fromThree(nx3, nz3), 0.4);
+      let ny = s.y + s.vy * dtFixed;
+      if (s.swim) ny = lerp(ny, WATER_Y - 0.55, Math.min(1, dtFixed * 5));
+      const gy = groundYAt(cXZ.x, cXZ.z);
+      if (ny <= gy) { ny = gy; if (s.vy < 0) s.vy = 0; s.grounded = true; } else s.grounded = false;
+      s.x = cXZ.x; s.z = cXZ.z; s.y = ny;
+    }
+
+    // Fall-impact damage on landing
+    if (s.grounded && fallSpeed < -9.0) {
+      const dmg = fallDamage(-fallSpeed);
+      if (dmg > 0) {
+        s.health = Math.max(0, s.health - dmg);
+        AudioSys.burst(140, 0.18, 0.22, 'lowpass');
+        showToast(`Hard landing (-${dmg} HP)`, 2.0);
+      }
+    }
 
     // Stamina
     s.timeSinceSprint += dtFixed;
@@ -921,12 +962,50 @@ function physicsStep(dtFixed) {
     else if (s.swim && moving) { s.timeSinceSprint = 0; s.stamina = Math.max(0, s.stamina - 5 * dtFixed); }
     else if (s.timeSinceSprint > 0.8) { s.stamina = Math.min(100, s.stamina + 24 * dtFixed); }
     if (s.exhausted && s.stamina > 25) s.exhausted = false;
+
+    // Collapse and respawn at the city spawn
+    if (s.health <= 0) {
+      const sp = W.spawns.player, sp3 = toThree(sp[0], sp[1]);
+      s.x = sp[0]; s.z = sp[1]; s.y = groundYAt(sp[0], sp[1]); s.vy = 0; s.health = 60; s.stamina = 40; s.grounded = true; s.speed = 0;
+      if (playerPhys) playerPhys.rb.setNextKinematicTranslation({ x: sp3.x, y: s.y + 0.95, z: sp3.z });
+      G.money = Math.max(0, G.money - 50);
+      showToast('You collapsed — treated at the city clinic (-$50)', 3.2);
+      updateMissionHUD();
+    }
   }
 
   // 4) Dynamic Raycast Vehicles (real Rapier spring-damper suspension, wheel contacts, friction & mass!)
   const grip = lerp(1.0, 0.72, G.wetness);
   for (const v of vehicles) {
-    if (!v.physRig) continue;
+    if (!v.physRig) {
+      // Fallback vehicle without Rapier: simple terrain-following drive so the game stays playable
+      const gas = v.driver ? ((keys.KeyW || keys.ArrowUp) ? 1 : 0) : 0;
+      const rev = v.driver ? ((keys.KeyS || keys.ArrowDown) ? 1 : 0) : 0;
+      const steerIn = v.driver ? (((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0)) : 0;
+      const brake = v.driver && !!keys.Space;
+      const isCar = v.kind === 'car';
+      const maxSpd = isCar ? 30 : 34;
+      const prevSpd = v.speed;
+      v.speed += (gas - rev) * (isCar ? 9.5 : 12) * vehiclePowerFactor(v.health) * dtFixed;
+      if (brake) v.speed *= Math.max(0, 1 - 5 * dtFixed);
+      v.speed *= Math.max(0, 1 - 0.55 * dtFixed);
+      v.speed = clamp(v.speed, -maxSpd * 0.4, maxSpd);
+      v.steerAngle = lerp(v.steerAngle, steerIn * 0.5, Math.min(1, dtFixed * 8));
+      v.yaw = (v.yaw + v.steerAngle * (v.speed / maxSpd) * 2.2 * dtFixed) % (Math.PI * 2);
+      const moved = collideStatic2D({ x: v.x + Math.sin(v.yaw) * v.speed * dtFixed, z: v.z + Math.cos(v.yaw) * v.speed * dtFixed }, isCar ? 2.2 : 0.8);
+      const want = Math.abs(v.speed) * dtFixed;
+      if (want > 1e-4 && Math.hypot(moved.x - v.x, moved.z - v.z) < want * 0.4) {
+        const hit = vehicleImpactDamage(prevSpd, 0); v.speed *= 0.15;
+        if (hit > 0) { v.health = Math.max(0, v.health - hit); if (v.driver) { showToast(`Crash! Vehicle HP ${Math.round(v.health)}`, 1.8); AudioSys.burst(160, 0.16, 0.22, 'lowpass'); } }
+      }
+      v.x = moved.x; v.z = moved.z;
+      const gy = groundYAt(v.x, v.z), p3 = toThree(v.x, v.z);
+      v.mesh.position.set(p3.x, gy + (isCar ? 0.08 : 0.12), p3.z);
+      v.mesh.rotation.set(0, Math.PI - v.yaw, 0);
+      for (const wp of v.mesh.userData.wheelPivots) wp.spinGroup.rotation.x += (v.speed * dtFixed) / wp.radius;
+      v.braking = brake;
+      continue;
+    }
     const { vc, rb, wheelDefs, isCar } = v.physRig;
     const gas = v.driver ? ((keys.KeyW || keys.ArrowUp) ? 1 : 0) : 0;
     const rev = v.driver ? ((keys.KeyS || keys.ArrowDown) ? 1 : 0) : 0;
@@ -934,7 +1013,7 @@ function physicsStep(dtFixed) {
     const brake = v.driver && !!keys.Space;
     v.braking = brake || (rev > 0 && v.speed > 0.8);
 
-    const engineForce = (gas - rev) * (isCar ? 3800 : 1950);
+    const engineForce = (gas - rev) * (isCar ? 3800 : 1950) * vehiclePowerFactor(v.health);
     const brakeForce = brake ? 180 : (v.driver ? (gas === 0 && rev === 0 ? 18 : 0) : 85);
     const steerTarget = steerIn * (isCar ? 0.52 : 0.48);
     v.steerAngle = lerp(v.steerAngle, steerTarget, Math.min(1, dtFixed * 8));
@@ -976,7 +1055,17 @@ function physicsStep(dtFixed) {
     v.x = cXZ.x; v.z = cXZ.z;
     const eu = new THREE.Euler().setFromQuaternion(v.mesh.quaternion, 'YXZ');
     v.yaw = Math.PI - eu.y;
+    const prevV = v.speed;
     v.speed = vc.currentVehicleSpeed();
+    // Collision damage: a sudden speed loss in one physics step is an impact
+    if (v._prevValid) {
+      const hit = vehicleImpactDamage(prevV, v.speed);
+      if (hit > 0) {
+        v.health = Math.max(0, v.health - hit);
+        if (v.driver) { showToast(`Crash! Vehicle HP ${Math.round(v.health)}`, 1.8); AudioSys.burst(160, 0.16, 0.22, 'lowpass'); }
+      }
+    }
+    v._prevValid = true;
 
     // Update every wheel pivot with real suspension travel, steering & spin!
     const wp = v.mesh.userData.wheelPivots;
@@ -1059,7 +1148,7 @@ function updateVisualEntities(dt) {
     if (tx !== null) {
       const dx = tx - n.x, dz = tz - n.z, L = Math.hypot(dx, dz);
       if (L > 0.4 && groundYAt(n.x + dx / L * 2, n.z + dz / L * 2) > WATER_Y + 0.15) {
-        const nxt = collideBuildings2D({ x: n.x + dx / L * spd * dt, z: n.z + dz / L * spd * dt }, 0.45);
+        const nxt = collideStatic2D({ x: n.x + dx / L * spd * dt, z: n.z + dz / L * spd * dt }, 0.45);
         n.x = nxt.x; n.z = nxt.z; n.yaw = lerpAngle(n.yaw, Math.atan2(dx, dz), Math.min(1, dt * 8)); n.phase += dt * spd * 2.5; mv = true;
       }
     }
@@ -1179,6 +1268,14 @@ function updateWorld(dt) {
 
 function updateCamera(dt) {
   const f = playerState.inVehicle || playerState;
+  if (firstPerson && !playerState.inVehicle) {
+    const base = toThree(f.x, f.z);
+    const eye = f.y + (f.crouch ? 1.05 : 1.62);
+    const cp = Math.cos(camPitch);
+    camera.position.set(base.x, eye, base.z);
+    camera.lookAt(base.x - Math.sin(camYaw) * cp, eye - Math.sin(camPitch), base.z - Math.cos(camYaw) * cp);
+    return;
+  }
   const fy = playerState.inVehicle ? groundYAt(f.x, f.z) + 1.8 : playerState.y + (playerState.crouch ? 1.25 : 1.75);
   const base = toThree(f.x, f.z);
   const dist = playerState.inVehicle ? camDist * 1.45 : camDist;

@@ -5,7 +5,9 @@ A realistic third-person open-world adventure for Windows PC, built on **Unreal 
 language that procedurally generates structured world data consumed by Unreal through a documented
 JSON contract.
 
-> **Status (honest):** Alpha 0.1 foundation. The Unreal project source, the BloodCore data
+> **Status (honest):** Alpha 0.1 foundation, plus a Phase 2 audit (`Docs/PHASE_2_AUDIT.md`)
+> and Phase A fixes (offline prototype dependencies, physics fallbacks, fall/impact damage,
+> first-person view). The Unreal project source, the BloodCore data
 > contract + verified Blood implementation, and a playable browser systems-testbed are in
 > this repository. Blood 0.0.28 was installed and SHA-verified on the dev machine:
 > `blood check` ✅ and `blood test --engine vm` ✅ 4/4 (native linking still needs
@@ -43,7 +45,9 @@ node scripts/serve.mjs 8000
 ```
 
 Controls are listed on the prototype screen itself (WASD move, Shift sprint, Space jump,
-C crouch, E interact/enter vehicle, mouse orbit, wheel zoom, M map, Esc pause).
+C crouch, V first/third person, E interact/enter vehicle, G grab/throw prop, mouse orbit,
+wheel zoom, M map, I inventory, Esc pause). The prototype loads Three.js and Rapier 3D from
+`Prototype/vendor/` (local files), so it runs offline with no CDN.
 
 ## Quick start (Unreal build, after installing prerequisites)
 

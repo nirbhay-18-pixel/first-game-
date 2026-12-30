@@ -8,9 +8,9 @@ import * as THREE from 'three';
 let RAPIER = null;
 
 export async function initPhysicsWorld({ sizeM, SEG, gridY, bridgeZones, staticBoxes, treeColliders, rockColliders }) {
-  // Load verified @dimforge/rapier3d-compat@0.14.0 ES module from jsDelivr
+  // Load vendored @dimforge/rapier3d-compat@0.14.0 ES module (local file, works offline)
   try {
-    RAPIER = await import('https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js');
+    RAPIER = await import('../vendor/rapier.es.js');
     await RAPIER.init();
   } catch (e) {
     console.warn('Rapier WASM load failed — physics unavailable:', e);
