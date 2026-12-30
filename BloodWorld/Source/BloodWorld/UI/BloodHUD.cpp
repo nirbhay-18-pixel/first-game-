@@ -161,11 +161,7 @@ UTextBlock* UBloodHUDWidget::MakeText(const FString& Name, const FString& Text, 
 	UTextBlock* Block = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), FName(*Name));
 	Block->SetText(FText::FromString(Text));
 	Block->SetColorAndOpacity(FSlateColor(Color));
-#if !UE_BUILD_SHIPPING
 	Block->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), FontSize));
-#else
-	Block->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), FontSize));
-#endif
 	return Block;
 }
 
