@@ -211,3 +211,35 @@ Notes / known issues:
 - Two far villagers (worldgen spawn points near the river, ~1.7 km from the city) start in shallow water (`groundYAt` −0.68 / −1.23). They are outside simulation range at spawn; when approached they choose walkable targets and avoid water. This is a pre-existing worldgen spawn placement, not fixed in this phase.
 - Raiders have no dedicated mesh animation beyond the shared walk cycle; no gun model on raiders and no tracers (shot sound + hit feedback only).
 - Chasing/avoidance was verified around the city; open-field and dense-forest chase paths were not separately tested.
+
+## Phase G — World and gameplay systems (2026-12-30)
+
+Existing systems kept (not rewritten): day/night clock (`G.hour`, pause-menu hour slider), weather state machine + wetness + rain/thunder/fireflies, deer/wildlife + birds, procedural WebAudio (footsteps, guns, rain/wind, thunder, UI blips), main missions from worldgen, hidden pickups, shops/petrol/ammo crate, inventory & map modals, pause menu with quality/bloom/AO sliders, 3 local save slots.
+
+Added / extended:
+- **New pure module (`Prototype/js/gameplay.js`)**:
+  - XP & progression: `xpThreshold(level)` (100, 250, 450, 700…), `levelForXp`, `rankForLevel` (Rookie, Runner, Enforcer, Veteran, Legend), `xpProgress` (`{level, rank, into, need, pct}`), `applyXp(xp, amount)` (returns levels gained and reward: +$50×(L−1) and +1 snack per new level). `XP_REWARDS`: target 25, raider 60, mission 100, pickup 30, supply drop 40, zone discovery 20.
+  - Supply-drop world event: `DROP` tuning (first drop 30 s, then 70–120 s, lifetime 150 s, collect radius 4 m, 45–130 m away), `dropDelay`, `dropReward` ($60–100, 1–2 snacks, ammo resupply, 40 XP), `pickDropSpot(px, pz, size, isBlocked, rng)` (random walkable spot, world-clamped), `dropCollected`, `dropRemaining`.
+  - Save migration: `SAVE_VERSION = 2`, `migrateSave(s)` upgrades v1 saves (no XP, kills, pickups, ammo, drop) to complete v2 snapshots with clamps and validation (`legacy` flag when pickup state is missing). Rejects unknown versions or missing positions.
+- **Progression wiring (`index.html`)**: `prog = { xp }`; `addXp(amount, reason)` adds XP, shows a level-up toast with cash/snack rewards plus a three-note WebAudio jingle and refreshes the mission/money HUD. XP is granted for mission completion, target kills, raider kills, cache pickups, supply drops and first-time zone discovery. New HUD card under the mission card with `Lv N · Rank · into/need XP` and a gold XP bar.
+- **Supply drop event (`index.html`)**: timer-driven event spawns a drop (`pickDropSpot` with `aiBlocked` so it never lands in water/buildings/trees), shows a teal beacon + pulsing ring in the world, a teal dot on compass and world map, a toast on spawn, blinks in its last 20 s and expires with a toast. Walking into the 4 m radius collects it: cash, snacks, ammo resupply and 40 XP. Only runs after the game starts.
+- **Inventory & journal**: shows Level/Rank/XP bar, cash, snacks (eat button), weapon ammo + enemies down (total kills), caches found, and the supply-drop status (time left + distance, or countdown to the next one).
+- **Save/load v2**: saves/restores XP, kills, pickup taken flags, per-weapon magazine/reserve ammo, active supply drop and drop timer in addition to the previous fields. v1 saves still load (pickups untouched). Loading resets weapon reload/cooldown state. New Game resets XP, loadout and drop state.
+- **QA hooks**: `__BLOODWORLD_SPAWN_DROP__(x?, z?)`, `__BLOODWORLD_ADD_XP__(n)`, `__BLOODWORLD_SAVE_SLOT__(i)`, `__BLOODWORLD_LOAD_SLOT__(i)`; state probe adds `progression`, `kills`, `pickupsTaken/Total`, `drop`, `dropTimer`.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Syntax check (all modules + index module) | `node --check` | ✅ pass |
+| Phase G tests (`Tests/phase8.test.mjs`) | `node --test Tests/phase8.test.mjs` | ✅ 7/7 (XP thresholds/levels/ranks, xpProgress, applyXp single/multi level-up rewards, drop delay/reward/radius, pickDropSpot bounds+blocked+null, migrateSave v1→v2 + clamps + rejects, wiring) |
+| New Game state | Live | ✅ Lv 1 Rookie 0/100 XP, $250, drop timer 30 s, 0/26 caches |
+| Natural supply drop | Ticked 34 s | ✅ drop spawned at (505.6, 651.5), 93.9 m from player, walkable spot (blocked probe false), next timer 84.5 s |
+| Drop collection | Forced drop 1.5 m from player, ticked | ✅ money 250 → 349, XP 0 → 40, drop cleared, next timer ~80 s |
+| Level up | `__BLOODWORLD_ADD_XP__(80)` | ✅ 120 XP → Lv 2 Runner, +$50, +1 snack; HUD `Lv 2 · Runner · 20/150 XP` and 13% bar |
+| Save/load round-trip | Slot 1 save → add 200 XP → load | ✅ XP 120, Lv 2 Runner, money, drop timer and position restored |
+| Ammo save/load | Fire → save (mag 10) → fire (9) → load | ✅ magazine restored to 10, reserve 36 |
+| Inventory modal | KeyI | ✅ Shows Level 2 Runner 20/150 XP, cash, Trail Snacks ×4, weapons & ammo, caches 0/26 and supply-drop status |
+| Screenshot | 1920×1080 | ✅ HUD with XP card and level-up toast, city skyline, trees, road, training bots, third-person player; console clean |
+| All test suites | worldgen + prototype + phase2..phase8 | ✅ 77/77 |
+
+Not verified live: cache pickup (its +30 XP path is wired and the pickup code path is unchanged apart from the XP call; no cache was collected in the browser this pass), v1 save loaded inside the browser (migration is unit tested; New Game uses the v1 shape through `applySave` and worked), supply-drop expiry toast, and supply drop beacon visuals on screen (marker drawn on compass/map code paths, not screenshotted).
+Not added this phase: new mission types (existing travel missions only), new weather types, new wildlife species, new ambient/music tracks, extra settings beyond the existing ones.

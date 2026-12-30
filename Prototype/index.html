@@ -189,6 +189,10 @@
       <div id="missionObj"></div>
       <div id="missionDist"></div>
     </div>
+    <div id="xpCard" class="card" style="padding:7px 11px;">
+      <div id="xpTag" style="font-size:11px;font-weight:700;color:#f0b94f;letter-spacing:0.6px;">Lv 1 · Rookie · 0/100 XP</div>
+      <div class="bar" style="margin-top:5px;height:6px;"><i id="xpBarFill" style="width:0%;background:linear-gradient(90deg,#f0b94f,#ffe08a);"></i></div>
+    </div>
     <div id="statusStrip" class="card">
       <div><div id="zoneTag">CITY</div><div id="clock">10:00 · Clear</div></div>
       <div><div id="fpsTag">-- FPS</div><div id="physTag">Rapier 3D</div></div>
@@ -344,6 +348,7 @@ import { buildTrainingTargets, buildAmmoCrate } from './js/targets.js';
 import { createWeaponViewModels } from './js/viewmodel.js';
 import { vehicleSpec, engineForce as calcEngineForce, brakeForceFor, steerLimit, wheelFriction, canExitVehicle, kmh, gearLabel, fallbackSpeedStep, EXIT_MAX_SPEED } from './js/vehiclePhysics.js';
 import { aiThinkInterval, chooseHeading, enemyStateFor, raiderHitChance, raiderShotDamage, createColliderGrid, RAIDER } from './js/ai.js';
+import { XP_REWARDS, xpProgress, rankForLevel, applyXp, DROP, dropDelay, dropReward, pickDropSpot, dropCollected, migrateSave, SAVE_VERSION } from './js/gameplay.js';
 
 // ------------------------------------------------------------------ utils
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -487,7 +492,8 @@ let playerObj, playerState, playerPhys = null;
 let heldProp = null;
 let physicsProps = [];
 let firefliesPts = null, birdGroup = [], rainPts = null, rainPos = null;
-let objectiveBeacon, objectiveRing, waypointBeacon, waypointRing;
+let objectiveBeacon, objectiveRing, waypointBeacon, waypointRing, dropBeacon, dropRing;
+let activeDrop = null;
 const interactables = [], npcs = [], wildlife = [], pickups = [], trafficCars = [], vehicles = [], enemies = [];
 let staticGrid = null;
 let simTime = 0, fpsAccum = 0, fpsFrames = 0, fpsDisplay = 60, physAccum = 0;
@@ -709,6 +715,16 @@ function buildMarkersAndAmbient() {
   waypointBeacon.visible = waypointRing.visible = false;
   scene.add(waypointBeacon, waypointRing);
 
+  // Phase G: supply-drop beacon (teal), shown only while a drop event is active
+  dropBeacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.42, 0.72, 48, 12, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x59e6c2, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide })
+  );
+  dropRing = new THREE.Mesh(new THREE.TorusGeometry(3.0, 0.16, 8, 32), new THREE.MeshBasicMaterial({ color: 0x59e6c2 }));
+  dropRing.rotation.x = Math.PI / 2;
+  dropBeacon.visible = dropRing.visible = false;
+  scene.add(dropBeacon, dropRing);
+
   // Circling birds
   const wingGeo = new THREE.PlaneGeometry(1.15, 0.32);
   const birdMat = new THREE.MeshBasicMaterial({ color: 0x20252c, side: THREE.DoubleSide });
@@ -740,7 +756,8 @@ function buildMarkersAndAmbient() {
 }
 
 // ------------------------------------------------------------------ game state
-const G = { hour: 10, weather: 'Clear', wetness: 0, weatherTimer: 75, thunderFlash: 0, money: 250, missionIndex: 0, completed: [], started: false, paused: false, menuOpen: true, modalOpen: null, discovered: new Set(), waypoint: null };
+const G = { hour: 10, weather: 'Clear', wetness: 0, weatherTimer: 75, thunderFlash: 0, money: 250, missionIndex: 0, completed: [], started: false, paused: false, menuOpen: true, modalOpen: null, discovered: new Set(), waypoint: null, dropTimer: DROP.firstDelay };
+const prog = { xp: 0 }; // Phase G: player XP (level/rank derived from xp via gameplay.js)
 let toastTimer = 0, dialogueTimer = 0;
 function showToast(msg, dur = 3.0) { const el = $('toast'); el.textContent = msg; el.classList.add('show'); toastTimer = dur; }
 function showDialogue(speaker, line) { $('dlgSpeaker').textContent = speaker; $('dlgLine').textContent = line; $('dialogue').style.display = 'block'; dialogueTimer = 6.5; }
@@ -749,7 +766,21 @@ function missionCompleteCurrent() {
   const m = W.missions[G.missionIndex]; if (!m) return;
   G.completed.push(m.id); G.money += m.rewardMoney; G.missionIndex++;
   AudioSys.blip(660, 0.14); setTimeout(() => AudioSys.blip(990, 0.22), 140);
-  showToast(`Mission complete! +$${m.rewardMoney}`); updateMissionHUD();
+  showToast(`Mission complete! +$${m.rewardMoney} · +${XP_REWARDS.mission} XP`, 3.2);
+  addXp(XP_REWARDS.mission, null); updateMissionHUD();
+}
+// Phase G: progression — add XP, toast + reward on level-up
+function addXp(amount, reason) {
+  const r = applyXp(prog.xp, amount);
+  prog.xp = r.xp;
+  if (r.levelsGained > 0) {
+    G.money += r.reward.money; if (playerState) playerState.snacks += r.reward.snacks;
+    showToast(`LEVEL UP — Lv ${r.after} ${rankForLevel(r.after)}!  +$${r.reward.money}, +${r.reward.snacks} snack`, 3.4);
+    AudioSys.blip(660, 0.12); setTimeout(() => AudioSys.blip(880, 0.12), 110); setTimeout(() => AudioSys.blip(1180, 0.22), 220);
+    updateMissionHUD();
+  } else if (reason) showToast(`+${amount} XP — ${reason}`, 1.6);
+  if (G.modalOpen === 'inv') refreshInventory();
+  return r;
 }
 function currentObjective() {
   const m = W.missions[G.missionIndex]; if (!m) return null;
@@ -772,16 +803,33 @@ function updateMissionHUD() {
 
 // ------------------------------------------------------------------ save / load
 function collectSave() {
-  return { version: 1, savedAt: new Date().toLocaleString(), x: playerState.x, z: playerState.z, y: playerState.y, yaw: playerState.yaw, health: playerState.health, stamina: playerState.stamina, snacks: playerState.snacks, money: G.money, missionIndex: G.missionIndex, completed: G.completed, hour: G.hour, weather: G.weather, discovered: [...G.discovered] };
+  return {
+    version: SAVE_VERSION, savedAt: new Date().toLocaleString(),
+    x: playerState.x, z: playerState.z, yaw: playerState.yaw, health: playerState.health, stamina: playerState.stamina, snacks: playerState.snacks,
+    money: G.money, missionIndex: G.missionIndex, completed: G.completed, hour: G.hour, weather: G.weather, discovered: [...G.discovered],
+    xp: prog.xp, kills: loadout ? loadout.kills : 0,
+    pickups: pickups.map(p => p.taken),
+    ammo: loadout ? loadout.slots.map(w => ({ id: w.id, mag: w.mag, reserve: w.reserve })) : null,
+    drop: activeDrop ? { x: activeDrop.x, z: activeDrop.z, t: activeDrop.t } : null,
+    dropTimer: Math.max(1, G.dropTimer),
+  };
 }
 function applySave(s) {
-  if (s.version !== 1) throw new Error('Incompatible save version');
+  const m = migrateSave(s);
   if (playerState.inVehicle) exitVehicle();
-  playerState.x = s.x; playerState.z = s.z; playerState.yaw = s.yaw || 0;
-  playerState.y = groundYAt(s.x, s.z); playerState.vy = 0;
-  playerState.health = clamp(s.health, 1, 100); playerState.stamina = clamp(s.stamina ?? 100, 0, 100); playerState.snacks = s.snacks ?? 1;
-  if (playerPhys) { const p3 = toThree(s.x, s.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z }); }
-  G.money = s.money; G.missionIndex = s.missionIndex; G.completed = s.completed || []; G.hour = s.hour ?? Settings.startHour; G.weather = s.weather || 'Clear'; G.discovered = new Set(s.discovered || []);
+  playerState.x = m.x; playerState.z = m.z; playerState.yaw = m.yaw;
+  playerState.y = groundYAt(m.x, m.z); playerState.vy = 0;
+  playerState.health = m.health; playerState.stamina = m.stamina; playerState.snacks = m.snacks;
+  if (playerPhys) { const p3 = toThree(m.x, m.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z }); }
+  G.money = m.money; G.missionIndex = m.missionIndex; G.completed = m.completed; G.hour = m.hour; G.weather = m.weather; G.discovered = new Set(m.discovered);
+  G.dropTimer = m.dropTimer;
+  prog.xp = m.xp;
+  activeDrop = m.drop ? { x: m.drop.x, z: m.drop.z, t: m.drop.t } : null;
+  if (!m.legacy) pickups.forEach((p, i) => { p.taken = !!m.pickups[i]; p.mesh.visible = !p.taken; });
+  if (loadout) {
+    loadout.kills = m.kills;
+    if (m.ammo) for (const a of m.ammo) { const w = loadout.slots.find(w => w.id === a.id); if (w) { w.mag = a.mag; w.reserve = a.reserve; w.reloading = false; w.reloadLeft = 0; w.cooldown = 0; } }
+  }
   updateMissionHUD();
 }
 const saveToSlot = i => { try { localStorage.setItem(slotKey(i), JSON.stringify(collectSave())); return true; } catch (_) { return false; } };
@@ -987,8 +1035,9 @@ function fireCurrentWeapon() {
     if (s.target.health <= 0) {
       s.target.alive = false; s.target.respawn = 6; s.target.mesh.visible = false; s.target.kills++;
       loadout.kills++;
-      showToast(s.part === 'head' ? 'Headshot! Target down' : 'Target down', 1.4);
+      showToast(s.part === 'head' ? `Headshot! Target down · +${XP_REWARDS.target} XP` : `Target down · +${XP_REWARDS.target} XP`, 1.6);
       AudioSys.blip(320, 0.18, 0.12);
+      addXp(XP_REWARDS.target, null);
     }
   } else if (s.kind === 'enemy') {
     const dmg = hitDamage(res.damage, s.mult), e = s.enemy;
@@ -999,8 +1048,9 @@ function fireCurrentWeapon() {
     if (e.health <= 0) {
       e.alive = false; e.respawn = RAIDER.respawnTime; e.mesh.visible = false; e.state = 'idle'; e.alert = false;
       loadout.kills++;
-      showToast(s.part === 'head' ? 'Headshot! Raider down' : 'Raider down', 1.6);
+      showToast(s.part === 'head' ? `Headshot! Raider down · +${XP_REWARDS.raider} XP` : `Raider down · +${XP_REWARDS.raider} XP`, 1.8);
       AudioSys.blip(300, 0.18, 0.12);
+      addXp(XP_REWARDS.raider, null);
     } else if (e.state === 'idle') e.state = 'chase';
   } else if (s.kind === 'prop' && s.prop.rb) {
     s.prop.rb.applyImpulse({ x: dir.x * 9, y: 2.5, z: dir.z * 9 }, true);
@@ -1424,9 +1474,10 @@ function updateVisualEntities(dt) {
       if (p.taken) continue;
       if (Math.hypot(s.x - p.x, s.z - p.z) < 2.2) {
         p.taken = true; p.mesh.visible = false;
-        if (p.kind === 'health') { s.health = clamp(s.health + 30, 0, 100); showToast('Health kit (+30 HP)', 2); }
-        else { G.money += 50; showToast('Picked up +$50', 2); }
+        if (p.kind === 'health') { s.health = clamp(s.health + 30, 0, 100); showToast(`Health kit (+30 HP) · +${XP_REWARDS.pickup} XP`, 2.2); }
+        else { G.money += 50; showToast(`Picked up +$50 · +${XP_REWARDS.pickup} XP`, 2.2); }
         updateMissionHUD(); AudioSys.blip(p.kind === 'health' ? 760 : 980, 0.15);
+        addXp(XP_REWARDS.pickup, null);
       }
     }
   }
@@ -1630,9 +1681,45 @@ function updateWorld(dt) {
     if (Math.hypot(focus.x - G.waypoint.x, focus.z - G.waypoint.z) < 6) { G.waypoint = null; showToast('Reached custom waypoint', 2); }
   } else waypointBeacon.visible = waypointRing.visible = false;
 
+  // Phase G: world event — periodic supply drop (money, snacks, ammo, XP) with a teal beacon
+  if (!activeDrop) {
+    G.dropTimer -= dt;
+    if (G.dropTimer <= 0 && G.started) {
+      const spot = pickDropSpot(focus.x, focus.z, SIZE_M(), (x, z) => aiBlocked(x, z, 1.2));
+      if (spot) {
+        activeDrop = { x: spot.x, z: spot.z, t: DROP.lifetime };
+        showToast('Supply drop incoming — follow the teal beacon!', 3.2);
+        AudioSys.blip(880, 0.12); setTimeout(() => AudioSys.blip(1100, 0.16), 120);
+      }
+      G.dropTimer = dropDelay();
+    }
+  } else {
+    activeDrop.t -= dt;
+    if (activeDrop.t <= 0) { activeDrop = null; G.dropTimer = 20; showToast('Supply drop expired', 2); }
+    else if (dropCollected(focus.x, focus.z, activeDrop)) {
+      const rw = dropReward();
+      G.money += rw.money; playerState.snacks += rw.snacks;
+      if (loadout) resupplyAmmo(loadout, rw.ammo);
+      AudioSys.blip(980, 0.15);
+      showToast(`Supply drop collected: +$${rw.money} · +${rw.snacks} snack · ammo`, 2.8);
+      addXp(rw.xp, null);
+      activeDrop = null; G.dropTimer = dropDelay();
+    }
+  }
+  if (dropBeacon && dropRing) {
+    if (activeDrop) {
+      const dp = toThree(activeDrop.x, activeDrop.z), dy = groundYAt(activeDrop.x, activeDrop.z);
+      dropBeacon.position.set(dp.x, dy + 24, dp.z); dropRing.position.set(dp.x, dy + 0.8, dp.z);
+      dropRing.scale.setScalar(1 + Math.sin(simTime * 3.6) * 0.16);
+      dropBeacon.material.opacity = activeDrop.t < 20 ? 0.15 + 0.2 * Math.abs(Math.sin(simTime * 6)) : 0.32;
+      dropBeacon.visible = dropRing.visible = true;
+    } else dropBeacon.visible = dropRing.visible = false;
+  }
+
   for (const z of W.zones) {
     if (!G.discovered.has(z.id) && Math.hypot(focus.x - z.centerM[0], focus.z - z.centerM[1]) < z.radiusM) {
       G.discovered.add(z.id); if (G.started) showToast(`Discovered: ${z.kind.toUpperCase()}`, 2.6);
+      addXp(XP_REWARDS.zone, null);
     }
   }
 }
@@ -1721,7 +1808,7 @@ function drawCompass() {
     const diff = ((THREE.MathUtils.radToDeg(Math.atan2(pt.x - f.x, pt.z - f.z)) - headDeg + 540) % 360) - 180;
     ctx.fillStyle = col; ctx.beginPath(); ctx.arc(clamp(w / 2 + diff * pxPerDeg, 18, w - 18), h / 2 + 17, 6, 0, Math.PI * 2); ctx.fill();
   };
-  plot(currentObjective(), '#ffcf4d'); plot(G.waypoint, '#4fb8ff');
+  plot(currentObjective(), '#ffcf4d'); plot(G.waypoint, '#4fb8ff'); plot(activeDrop, '#59e6c2');
   ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(w / 2, 10); ctx.lineTo(w / 2 - 7, 0); ctx.lineTo(w / 2 + 7, 0); ctx.closePath(); ctx.fill();
 }
 
@@ -1753,6 +1840,7 @@ function drawMapToCanvas(cv, detailed = false) {
   const obj = currentObjective();
   if (obj) { ctx.fillStyle = '#ffcf4d'; ctx.beginPath(); ctx.arc(mx(obj.x), my(obj.z), (detailed ? 11 : 7) + Math.sin(performance.now() / 280) * 3, 0, Math.PI * 2); ctx.fill(); }
   if (G.waypoint) { ctx.strokeStyle = '#4fb8ff'; ctx.lineWidth = detailed ? 4 : 2.5; ctx.beginPath(); ctx.arc(mx(G.waypoint.x), my(G.waypoint.z), detailed ? 12 : 6, 0, Math.PI * 2); ctx.stroke(); }
+  if (activeDrop) { ctx.fillStyle = '#59e6c2'; ctx.beginPath(); ctx.arc(mx(activeDrop.x), my(activeDrop.z), (detailed ? 10 : 6) + Math.sin(performance.now() / 240) * 2.5, 0, Math.PI * 2); ctx.fill(); }
   const f = playerState.inVehicle || playerState, px = mx(f.x), py = my(f.z), dx = Math.sin(f.yaw), dy = -Math.cos(f.yaw), sz = detailed ? 18 : 13;
   ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.beginPath();
   ctx.moveTo(px + dx * sz, py + dy * sz); ctx.lineTo(px - dx * sz * 0.65 - dy * sz * 0.6, py - dy * sz * 0.65 + dx * sz * 0.6); ctx.lineTo(px - dx * sz * 0.65 + dy * sz * 0.6, py - dy * sz * 0.65 - dx * sz * 0.6); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -1767,6 +1855,9 @@ function updateHUD(dt) {
   const f = playerState.inVehicle || playerState;
   let zoneName = 'COUNTRYSIDE'; for (const z of W.zones) if (Math.hypot(f.x - z.centerM[0], f.z - z.centerM[1]) < z.radiusM) { zoneName = z.kind.toUpperCase(); break; }
   $('zoneTag').textContent = zoneName;
+  const xpr = xpProgress(prog.xp);
+  $('xpTag').textContent = `Lv ${xpr.level} · ${xpr.rank} · ${xpr.into}/${xpr.need} XP`;
+  $('xpBarFill').style.width = Math.round(xpr.pct * 100) + '%';
   $('fpsTag').textContent = `${Math.round(fpsDisplay)} FPS`;
   $('physTag').textContent = phys ? 'Rapier 3D ON' : 'Physics fallback';
   $('crosshair').style.display = (firstPerson && !playerState.inVehicle && !G.paused && !G.menuOpen && !G.modalOpen) ? 'block' : 'none';
@@ -1817,10 +1908,16 @@ function toggleModal(which) {
 }
 function refreshInventory() {
   const picked = pickups.filter(p => p.taken).length;
+  const xpr = xpProgress(prog.xp);
+  const ammoTxt = loadout ? loadout.slots.map(w => `${WEAPONS[w.id].name} ${w.mag}/${w.reserve}`).join(' · ') : '—';
+  const dropTxt = activeDrop ? `Active — ${Math.round(activeDrop.t)} s left, ${Math.round(Math.hypot(playerState.x - activeDrop.x, playerState.z - activeDrop.z))} m away` : `Next drop in ~${Math.max(0, Math.ceil(G.dropTimer))} s`;
   $('invGrid').innerHTML = `
+    <div class="invItem"><div class="name">Level ${xpr.level} · ${xpr.rank}</div><div class="desc">${xpr.into} / ${xpr.need} XP to next level. XP from missions, caches, targets and raiders. Level-ups pay cash and a snack.</div><div class="bar" style="height:8px;"><i style="width:${Math.round(xpr.pct * 100)}%;background:linear-gradient(90deg,#f0b94f,#ffe08a);"></i></div></div>
     <div class="invItem"><div class="name">Cash</div><div class="desc">Shops ($15) &amp; petrol repairs ($100).</div><div style="font-size:20px;font-weight:800;color:#ffd966">$${G.money}</div></div>
     <div class="invItem"><div class="name">Trail Snacks × ${playerState.snacks}</div><div class="desc">Restores +25 HP immediately.</div><button id="btnEatInv" ${playerState.snacks <= 0 ? 'disabled' : ''}>Eat Snack (F)</button></div>
-    <div class="invItem"><div class="name">Pickups Found</div><div class="desc">Hidden caches across the valley.</div><div style="font-size:18px;font-weight:700;color:#6cb8ff">${picked} / ${pickups.length}</div></div>
+    <div class="invItem"><div class="name">Weapons &amp; Ammo</div><div class="desc">${ammoTxt}</div><div style="font-size:13px;font-weight:700;color:#6cb8ff">${loadout ? loadout.kills : 0} enemies down</div></div>
+    <div class="invItem"><div class="name">Pickups Found</div><div class="desc">Hidden caches across the valley (+30 XP each).</div><div style="font-size:18px;font-weight:700;color:#6cb8ff">${picked} / ${pickups.length}</div></div>
+    <div class="invItem"><div class="name">Supply Drop</div><div class="desc">World event: cash, snacks and ammo. Follow the teal beacon.</div><div style="font-size:13px;font-weight:700;color:#59e6c2">${dropTxt}</div></div>
   `;
   const eatBtn = $('btnEatInv'); if (eatBtn) eatBtn.onclick = () => { useSnack(); refreshInventory(); };
   $('zoneBadges').innerHTML = W.zones.map(z => `<span class="badge ${G.discovered.has(z.id) ? 'found' : ''}">${G.discovered.has(z.id) ? '✓ ' : ''}${z.kind.toUpperCase()}</span>`).join('');
@@ -1849,6 +1946,7 @@ function wireMenus() {
   $('btnNew').onclick = () => {
     applySave({ version: 1, x: W.spawns.player[0], z: W.spawns.player[1], yaw: 0.9, health: 100, stamina: 100, snacks: 1, money: 250, missionIndex: 0, completed: [], hour: Settings.startHour, weather: 'Clear', discovered: ['city'] });
     for (const p of pickups) { p.taken = false; p.mesh.visible = true; }
+    if (loadout) loadout = createLoadout();
     camYaw = -0.98; camPitch = 0.24; G.waypoint = null; startGame(); showToast('Welcome to BLOODWORLD — enter the safehouse or grab props with G!', 3.6);
   };
   $('btnContinue').onclick = () => { for (const i of [1, 2, 3]) if (slotExists(i) && loadFromSlot(i)) { startGame(); return; } $('statusMsg').textContent = 'No loadable save found.'; };
@@ -1930,6 +2028,10 @@ function renderFrame() {
 window.__BLOODWORLD_KEY__ = (code, down) => { keys[code] = !!down; };
 window.__BLOODWORLD_FIRE__ = () => fireCurrentWeapon();
 window.__BLOODWORLD_AI_PROBE__ = (x, z, margin = 0.55) => ({ blocked: aiBlocked(x, z, margin), ground: +groundYAt(x, z).toFixed(2), gridBlocked: staticGrid ? staticGrid.blocked(x, z, margin) : null });
+window.__BLOODWORLD_SPAWN_DROP__ = (x = null, z = null) => { if (!playerState) return false; activeDrop = { x: x ?? playerState.x + 1.5, z: z ?? playerState.z, t: DROP.lifetime }; return true; };
+window.__BLOODWORLD_ADD_XP__ = (n = 0) => addXp(n, null);
+window.__BLOODWORLD_SAVE_SLOT__ = i => saveToSlot(i);
+window.__BLOODWORLD_LOAD_SLOT__ = i => loadFromSlot(i);
 window.__BLOODWORLD_ENTER_VEHICLE__ = (index = 0) => { const v = vehicles[index]; if (!v || !playerState || playerState.inVehicle) return false; enterVehicle(v); return true; };
 window.__BLOODWORLD_LOOK__ = (yaw, pitch) => { camYaw = yaw; camPitch = clamp(pitch, -1.15, 1.32); };
 window.__BLOODWORLD_TICK__ = (frames = 1, dt = FIXED_DT) => {
@@ -1979,6 +2081,11 @@ window.__BLOODWORLD_STATE__ = () => ({
   doorsCount: citySys?.doors.length || 0,
   hour: G.hour, weather: G.weather, wetness: G.wetness, money: G.money,
   missionIndex: G.missionIndex,
+  progression: (() => { const x = xpProgress(prog.xp); return { xp: prog.xp, level: x.level, rank: x.rank, into: x.into, need: x.need, pct: +x.pct.toFixed(2) }; })(),
+  kills: loadout ? loadout.kills : 0,
+  pickupsTaken: pickups.filter(p => p.taken).length, pickupsTotal: pickups.length,
+  drop: activeDrop ? { x: +activeDrop.x.toFixed(1), z: +activeDrop.z.toFixed(1), t: +activeDrop.t.toFixed(1) } : null,
+  dropTimer: +Math.max(0, G.dropTimer).toFixed(1),
   player: playerState ? {
     x: +playerState.x.toFixed(1), y: +playerState.y.toFixed(1), z: +playerState.z.toFixed(1),
     grounded: playerState.grounded, inVehicle: playerState.inVehicle?.kind || null,
@@ -2029,7 +2136,7 @@ window.__BLOODWORLD_STATE__ = () => ({
   scene.add(camera);
 
   // Phase B: merge static opaque geometry into one mesh per material to cut draw calls.
-  const dynamicRoots = new Set([playerObj, objectiveBeacon, objectiveRing, waypointBeacon, waypointRing, rainPts, firefliesPts, camera, ammoCrate.mesh]);
+  const dynamicRoots = new Set([playerObj, objectiveBeacon, objectiveRing, waypointBeacon, waypointRing, dropBeacon, dropRing, rainPts, firefliesPts, camera, ammoCrate.mesh]);
   for (const t of targetsSys.targets) dynamicRoots.add(t.mesh);
   for (const n of npcs) dynamicRoots.add(n.mesh);
   for (const e of enemies) dynamicRoots.add(e.mesh);
