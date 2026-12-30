@@ -1,0 +1,29 @@
+namespace bloodcore
+
+// BloodCore CLI: generates BLOODWORLD world data (contract v1 JSON) from a seed.
+// Usage: bloodcore [--seed N] [--out PATH]
+// Defaults: --seed 1337 --out ../contract/world.json
+// Note: native Windows builds need Clang 16+ / lld-link / MSVC Build Tools + Windows SDK
+// (see ../BLOOD_IMPLEMENTATION_NOTES.md). `blood check` and `blood test --engine vm`
+// verify this package today; the logic is identical when linked natively.
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let seed: u64 = 1337
+        let out_path: str = "../contract/world.json"
+        for i in 0..args.len() {
+            if args[i] == "--seed" && i + 1 < args.len() {
+                seed = std.num.parse_u64(args[i + 1]) ?? 1337
+            }
+            if args[i] == "--out" && i + 1 < args.len() {
+                out_path = args[i + 1]
+            }
+        }
+        let world = generate_world(seed)
+        let json = export_json(world)
+        std.sys.write_text(out_path, json)?
+        let msg = "bloodcore: seed ${seed} -> ${out_path}\n"
+        std.sys.Stdio.write_out(msg)?
+    }
+}

@@ -1,0 +1,168 @@
+namespace bloodcore
+
+// Structured export: manual JSON writer honouring contract/world.schema.json exactly
+// (field names, units in meters, deterministic ordering). Numbers use push_f64 with
+// 2 decimals for meter values and push_u64 for integers, so output is stable.
+
+fn push_point(mut s: str, x: f64, z: f64) {
+    s.push("[")
+    std.text.push_f64(mut s, x, 2)
+    s.push(",")
+    std.text.push_f64(mut s, z, 2)
+    s.push("]")
+}
+
+pub fn export_json(w: World) -> str {
+    let s: str = "{\"schemaVersion\":1,\"seed\":"
+    std.text.push_u64(mut s, w.seed)
+    s.push(",\"world\":{\"sizeM\":")
+    std.text.push_f64(mut s, w.size, 2)
+    s.push(",\"cells\":")
+    std.text.push_u64(mut s, w.cells)
+    s.push(",\"cellM\":")
+    std.text.push_f64(mut s, w.cell, 2)
+    s.push("},\"elevationM\":[")
+    for i in 0..w.elevation.len() {
+        if i > 0 { s.push(",") }
+        std.text.push_f64(mut s, w.elevation[i], 2)
+    }
+    s.push("],\"biomes\":[")
+    for i in 0..w.biomes.len() {
+        if i > 0 { s.push(",") }
+        s.push("\"${w.biomes[i]}\"")
+    }
+    s.push("],\"zones\":[")
+    for i in 0..w.zones.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.zones.get_view(i)
+        if opt is .Some(zone) {
+            s.push("{\"id\":\"${zone.id}\",\"kind\":\"${zone.kind}\",\"centerM\":")
+            push_point(mut s, zone.cx, zone.cz)
+            s.push(",\"radiusM\":")
+            std.text.push_f64(mut s, zone.radius, 2)
+            s.push("}")
+        }
+    }
+    s.push("],\"river\":{\"pointsM\":[")
+    for i in 0..w.river.len() {
+        if i > 0 { s.push(",") }
+        let p = w.river[i]
+        push_point(mut s, p.x, p.z)
+    }
+    s.push("],\"widthM\":")
+    std.text.push_f64(mut s, w.river_width, 2)
+    s.push("},\"roads\":[")
+    for i in 0..w.roads.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.roads.get_view(i)
+        if opt is .Some(road) {
+            s.push("{\"id\":\"${road.id}\",\"kind\":\"${road.kind}\",\"pointsM\":[")
+            for j in 0..road.pts.len() {
+                if j > 0 { s.push(",") }
+                let p = road.pts[j]
+                push_point(mut s, p.x, p.z)
+            }
+            s.push("],\"bridges\":[")
+            for j in 0..road.bridges.len() {
+                if j > 0 { s.push(",") }
+                std.text.push_u64(mut s, road.bridges[j])
+            }
+            s.push("]}")
+        }
+    }
+    s.push("],\"buildings\":[")
+    for i in 0..w.buildings.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.buildings.get_view(i)
+        if opt is .Some(b) {
+            s.push("{\"id\":\"${b.id}\",\"kind\":\"${b.kind}\",\"posM\":")
+            push_point(mut s, b.x, b.z)
+            s.push(",\"sizeM\":[")
+            std.text.push_f64(mut s, b.w, 2)
+            s.push(",")
+            std.text.push_f64(mut s, b.d, 2)
+            s.push("],\"heightM\":")
+            std.text.push_f64(mut s, b.h, 2)
+            s.push(",\"rotDeg\":")
+            std.text.push_f64(mut s, b.rot, 2)
+            s.push(",\"zoneId\":\"${b.zone}\"}")
+        }
+    }
+    s.push("],\"vegetation\":[")
+    for i in 0..w.vegetation.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.vegetation.get_view(i)
+        if opt is .Some(v) {
+            s.push("{\"posM\":")
+            push_point(mut s, v.x, v.z)
+            s.push(",\"kind\":\"${v.kind}\",\"scale\":")
+            std.text.push_f64(mut s, v.scale, 2)
+            s.push("}")
+        }
+    }
+    s.push("],\"spawns\":{\"player\":")
+    push_point(mut s, w.player_x, w.player_z)
+    s.push(",\"vehicles\":[")
+    for i in 0..w.vehicles.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.vehicles.get_view(i)
+        if opt is .Some(v) {
+            s.push("{\"kind\":\"${v.kind}\",\"posM\":")
+            push_point(mut s, v.x, v.z)
+            s.push(",\"rotDeg\":")
+            std.text.push_f64(mut s, v.rot, 2)
+            s.push("}")
+        }
+    }
+    s.push("],\"npcs\":[")
+    for i in 0..w.npcs.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.npcs.get_view(i)
+        if opt is .Some(n) {
+            s.push("{\"role\":\"${n.role}\",\"posM\":")
+            push_point(mut s, n.x, n.z)
+            s.push("}")
+        }
+    }
+    s.push("],\"wildlife\":[")
+    for i in 0..w.wildlife.len() {
+        if i > 0 { s.push(",") }
+        let p = w.wildlife[i]
+        push_point(mut s, p.x, p.z)
+    }
+    s.push("],\"pickups\":[")
+    for i in 0..w.pickups.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.pickups.get_view(i)
+        if opt is .Some(p) {
+            s.push("{\"kind\":\"${p.kind}\",\"posM\":")
+            push_point(mut s, p.x, p.z)
+            s.push("}")
+        }
+    }
+    s.push("]},\"missions\":[")
+    for i in 0..w.missions.len() {
+        if i > 0 { s.push(",") }
+        let opt = w.missions.get_view(i)
+        if opt is .Some(m) {
+            s.push("{\"id\":\"${m.id}\",\"title\":\"${m.title}\",\"objectiveM\":")
+            push_point(mut s, m.ox, m.oz)
+            s.push(",\"requiresVehicle\":")
+            std.text.push_bool(mut s, m.needs_vehicle)
+            s.push(",\"rewardMoney\":")
+            std.text.push_u64(mut s, m.reward)
+            s.push("}")
+        }
+    }
+    s.push("]}")
+    s
+}
+
+test "export honours the contract shape" {
+    let w = generate_world(1337)
+    let json = export_json(w)
+    assert json.starts_with("{\"schemaVersion\":1,\"seed\":1337")
+    assert json.contains("\"zones\":[")
+    assert json.contains("\"m2_petrol_run\"")
+    assert json.contains("\"requiresVehicle\":true")
+}

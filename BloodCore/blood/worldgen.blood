@@ -1,0 +1,454 @@
+namespace bloodcore
+
+// BLOODWORLD BloodCore world generation (genuine Blood, v0.0.28 APIs only).
+// Seeded, deterministic procedural generation implementing contract/world.schema.json:
+// zones (city/village/forest/highway), river, elevation+biomes, roads+bridges,
+// buildings, vegetation, spawns and the mission chain. Same algorithms as the Node
+// reference generator (BloodCore/reference-generator) so both exporters honour the contract.
+
+@derive(Copy)
+pub struct Vec2 { x: f64, z: f64 }
+
+pub struct Zone { id: str, kind: str, cx: f64, cz: f64, radius: f64 }
+pub struct Building { id: str, kind: str, x: f64, z: f64, w: f64, d: f64, h: f64, rot: f64, zone: str }
+pub struct Road { id: str, kind: str, pts: Vec<Vec2>, bridges: Vec<u64> }
+pub struct Veg { x: f64, z: f64, kind: str, scale: f64 }
+pub struct VehicleSpawn { kind: str, x: f64, z: f64, rot: f64 }
+pub struct NpcSpawn { role: str, x: f64, z: f64 }
+pub struct PickupSpawn { kind: str, x: f64, z: f64 }
+pub struct Mission { id: str, title: str, ox: f64, oz: f64, needs_vehicle: bool, reward: u64 }
+
+pub struct World {
+    seed: u64,
+    size: f64,
+    cells: u64,
+    cell: f64,
+    elevation: Vec<f64>,
+    biomes: Vec<str>,
+    zones: Vec<Zone>,
+    river: Vec<Vec2>,
+    river_width: f64,
+    roads: Vec<Road>,
+    buildings: Vec<Building>,
+    vegetation: Vec<Veg>,
+    player_x: f64,
+    player_z: f64,
+    vehicles: Vec<VehicleSpawn>,
+    npcs: Vec<NpcSpawn>,
+    wildlife: Vec<Vec2>,
+    pickups: Vec<PickupSpawn>,
+    missions: Vec<Mission>,
+}
+
+pub struct Rng { state: u64 }
+
+fn imul32(a: u64, b: u64) -> u64 {
+    (a * b) & 4294967295
+}
+
+pub fn Rng.next_f64(mut r: Rng) -> f64 {
+    r.state = (r.state + 1831565813) & 4294967295
+    let t: u64 = imul32(r.state ^ (r.state >> 15), 1 | r.state)
+    t = ((t + imul32(t ^ (t >> 7), 61 | t)) & 4294967295) ^ t
+    let v: u64 = (t ^ (t >> 14)) & 4294967295
+    v.to_f64() / 4294967296.0
+}
+
+fn hash2(ix: u64, iz: u64, seed: u64) -> f64 {
+    let h: u64 = (seed ^ imul32(ix, 374761393) ^ imul32(iz, 668265263)) & 4294967295
+    h = imul32(h ^ (h >> 13), 1274126177)
+    let v: u64 = (h ^ (h >> 16)) & 4294967295
+    v.to_f64() / 4294967296.0
+}
+
+fn smoother(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn noise2(x: f64, z: f64, seed: u64) -> f64 {
+    loop (o: u64 = 0, sum: f64 = 0.0, norm: f64 = 0.0, amp: f64 = 1.0, fx: f64 = x, fz: f64 = z) {
+        if o >= 4 { break sum / norm }
+        let ix_f = std.f64.floor(fx)
+        let iz_f = std.f64.floor(fz)
+        let tx = smoother(fx - ix_f)
+        let tz = smoother(fz - iz_f)
+        let ixs = ix_f.to_u64()
+        let izs = iz_f.to_u64()
+        let s = seed + o * 1013904223
+        let a = hash2(ixs, izs, s)
+        let b = hash2(ixs + 1, izs, s)
+        let c = hash2(ixs, izs + 1, s)
+        let d = hash2(ixs + 1, izs + 1, s)
+        let v = a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz
+        continue(o + 1, sum + amp * v, norm + amp, amp * 0.5, fx * 2.03, fz * 2.03)
+    }
+}
+
+pub fn dist2d(ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+    std.f64.hypot(ax - bx, az - bz)
+}
+
+pub fn dist_to_polyline(pts: Vec<Vec2>, px: f64, pz: f64) -> f64 {
+    loop (i: u64 = 0, best: f64 = std.f64.MAX) {
+        if i + 1 >= pts.len() { break best }
+        let a = pts[i]
+        let b = pts[i + 1]
+        let dx = b.x - a.x
+        let dz = b.z - a.z
+        let len2 = dx * dx + dz * dz
+        let denom = if len2 < 0.000000001 { 0.000000001 } else { len2 }
+        let t = ((px - a.x) * dx + (pz - a.z) * dz) / denom
+        if t < 0.0 { t = 0.0 }
+        if t > 1.0 { t = 1.0 }
+        let d = dist2d(px, pz, a.x + dx * t, a.z + dz * t)
+        let nb = if d < best { d } else { best }
+        continue(i + 1, nb)
+    }
+}
+
+fn clamp(m: f64, lo: f64, hi: f64) -> f64 {
+    std.f64.clamp(m, lo, hi)
+}
+
+fn flatten_plateau(e: f64, x: f64, z: f64, cx: f64, cz: f64, radius: f64) -> f64 {
+    let d = dist2d(x, z, cx, cz)
+    if d < radius {
+        let t = smoother(clamp(d / radius, 0.0, 1.0))
+        e + (2.2 - e) * t
+    } else {
+        e
+    }
+}
+
+fn nearest_on_road(pts: Vec<Vec2>, x: f64, z: f64) -> Vec2 {
+    loop (i: u64 = 0, best: Vec2 = pts[0], bd: f64 = std.f64.MAX) {
+        if i >= pts.len() { break best }
+        let p = pts[i]
+        let d = dist2d(x, z, p.x, p.z)
+        let nb = best
+        let nbd = bd
+        if d < bd { nb = p; nbd = d }
+        continue(i + 1, nb, nbd)
+    }
+}
+
+fn road_between(seed: u64, id: str, kind: str, ax: f64, az: f64, bx: f64, bz: f64, bend: f64, river: Vec<Vec2>, river_width: f64) -> Road {
+    let pts: Vec<Vec2> = Vec.new()
+    let n: u64 = 14
+    for i in 0..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let off = if i == 0 || i == n {
+            0.0
+        } else {
+            (noise2(i.to_f64() * 0.7 + ax * 0.001, az * 0.001 + i.to_f64() * 0.3, seed + 5) - 0.5) * bend
+        }
+        let px = ax + (bx - ax) * t
+        let pz = az + (bz - az) * t
+        let dx = bx - ax
+        let dz = bz - az
+        let len = std.f64.hypot(dx, dz)
+        let safe_len = if len < 0.000000001 { 1.0 } else { len }
+        let nx = clamp(px + (-dz / safe_len) * off, 20.0, 2380.0)
+        let nz = clamp(pz + (dx / safe_len) * off, 20.0, 2380.0)
+        pts.push(Vec2 { x: nx, z: nz })
+    }
+    // Bridges: segments whose midpoint is over the river (pts is still a local here).
+    let bridges: Vec<u64> = Vec.new()
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[i + 1]
+        let mx = (a.x + b.x) * 0.5
+        let mz = (a.z + b.z) * 0.5
+        if dist_to_polyline(river, mx, mz) < river_width * 0.9 {
+            bridges.push(i)
+        }
+    }
+    Road { id: id.clone(), kind: kind.clone(), pts, bridges }
+}
+
+fn clear_of_roads_and_water(x: f64, z: f64, roads: Vec<Road>, river: Vec<Vec2>, river_width: f64, road_clear: f64) -> bool {
+    if dist_to_polyline(river, x, z) <= river_width * 0.75 + 4.0 { return false }
+    for road in roads {
+        if dist_to_polyline(road.pts, x, z) <= road_clear { return false }
+    }
+    true
+}
+
+pub fn generate_world(seed_in: u64) -> World {
+    let seed: u64 = seed_in & 4294967295
+    let r = Rng { state: seed }
+    let size: f64 = 2400.0
+    let cells: u64 = 48
+    let cell: f64 = 50.0
+    let river_width: f64 = 26.0
+
+    // Zones (seeded inside fixed quadrants so every region always exists).
+    let city_cx = 520.0 + r.next_f64() * 200.0
+    let city_cz = 560.0 + r.next_f64() * 200.0
+    let village_cx = 1650.0 + r.next_f64() * 220.0
+    let village_cz = 700.0 + r.next_f64() * 220.0
+    let forest_cx = 1250.0 + r.next_f64() * 300.0
+    let forest_cz = 1750.0 + r.next_f64() * 250.0
+    let zones: Vec<Zone> = Vec.new()
+    zones.push(Zone { id: "city", kind: "city", cx: city_cx, cz: city_cz, radius: 430.0 })
+    zones.push(Zone { id: "village", kind: "village", cx: village_cx, cz: village_cz, radius: 320.0 })
+    zones.push(Zone { id: "forest", kind: "forest", cx: forest_cx, cz: forest_cz, radius: 620.0 })
+    zones.push(Zone { id: "highway", kind: "highway", cx: 1200.0, cz: 300.0, radius: 300.0 })
+
+    // River: north -> south wandering polyline.
+    let river: Vec<Vec2> = Vec.new()
+    let seed_phase = (seed % 7).to_f64()
+    for i in 0..25 {
+        let t = i.to_f64() / 24.0
+        let z = size - t * size
+        let x = clamp(1150.0 + std.f64.sin(t * 9.0 + seed_phase) * 180.0 + (noise2(3.1, t * 14.0, seed) - 0.5) * 320.0, 350.0, 2050.0)
+        river.push(Vec2 { x, z })
+    }
+
+    // Elevation + biomes (row-major, south row first).
+    let elevation: Vec<f64> = Vec.new()
+    let biomes: Vec<str> = Vec.new()
+    for cz_i in 0..cells {
+        for cx_i in 0..cells {
+            let x = (cx_i.to_f64() + 0.5) * cell
+            let z = (cz_i.to_f64() + 0.5) * cell
+            let e = (noise2(x / 700.0, z / 700.0, seed) - 0.42) * 46.0 + (noise2(x / 160.0, z / 160.0, seed + 77) - 0.5) * 7.0
+            e = clamp(e, -3.0, 60.0)
+            let dr = dist_to_polyline(river, x, z)
+            if dr < river_width * 1.6 {
+                let t = clamp((dr - river_width * 0.5) / (river_width * 1.1), 0.0, 1.0)
+                e = -2.4 + (e + 2.4) * smoother(t)
+            }
+            e = flatten_plateau(e, x, z, city_cx, city_cz, 430.0)
+            e = flatten_plateau(e, x, z, village_cx, village_cz, 320.0)
+            let df = dist2d(x, z, forest_cx, forest_cz)
+            if df < 620.0 {
+                e = e + (1.0 - df / 620.0) * 14.0 * noise2(x / 300.0, z / 300.0, seed + 9)
+            }
+            elevation.push(e)
+            let biome: str = "grass"
+            if dr < river_width * 0.55 || e < -1.2 {
+                biome = "water"
+            } else if dist2d(x, z, city_cx, city_cz) < 430.0 {
+                biome = "urban"
+            } else if e > 34.0 {
+                biome = "rock"
+            } else if df < 620.0 && noise2(x / 260.0, z / 260.0, seed + 31) > 0.38 {
+                biome = "forest_floor"
+            } else if dist2d(x, z, village_cx, village_cz) < 320.0 * 0.8 && noise2(x / 200.0, z / 200.0, seed + 55) > 0.5 {
+                biome = "farmland"
+            }
+            biomes.push(biome)
+        }
+    }
+
+    // Roads (+ bridges where they cross the river).
+    let roads: Vec<Road> = Vec.new()
+    let rural = road_between(seed, "rural_city_village", "rural", city_cx + 200.0, city_cz, village_cx - 150.0, village_cz, 160.0, river, river_width)
+    let rural_pts = rural.pts.clone()
+    roads.push(rural)
+    let highway = road_between(seed, "highway_main", "highway", 60.0, 300.0, 2340.0, 300.0, 26.0, river, river_width)
+    let highway_pts = highway.pts.clone()
+    roads.push(highway)
+    roads.push(road_between(seed, "city_highway_link", "rural", city_cx, city_cz - 200.0, city_cx + 120.0, 300.0, 90.0, river, river_width))
+    roads.push(road_between(seed, "forest_track", "rural", village_cx, village_cz + 120.0, forest_cx, forest_cz - 260.0, 220.0, river, river_width))
+
+    // Buildings.
+    let buildings: Vec<Building> = Vec.new()
+    let bid: u64 = 0
+    for gx_i in 0..7 {
+        for gz_i in 0..7 {
+            let gx = gx_i.to_i64() - 3
+            let gz = gz_i.to_i64() - 3
+            if gx == 0 || gz == 0 { continue }
+            let x = city_cx + gx.to_f64() * 95.0 + (r.next_f64() - 0.5) * 26.0
+            let z = city_cz + gz.to_f64() * 95.0 + (r.next_f64() - 0.5) * 26.0
+            if !clear_of_roads_and_water(x, z, roads, river, river_width, 26.0) { continue }
+            let commercial = r.next_f64() < 0.3
+            let w = 22.0 + r.next_f64() * 20.0
+            let d = 22.0 + r.next_f64() * 20.0
+            let h = if commercial { 18.0 + r.next_f64() * 26.0 } else { 8.0 + r.next_f64() * 14.0 }
+            let rot = r.next_f64() * 10.0 - 5.0
+            buildings.push(Building {
+                id: "b${bid}",
+                kind: if commercial { "commercial" } else { "residential" },
+                x, z, w, d, h, rot, zone: "city",
+            })
+            bid += 1
+        }
+    }
+    let petrol_point = nearest_on_road(highway_pts, city_cx + 420.0, 300.0)
+    buildings.push(Building { id: "b${bid}", kind: "petrol", x: petrol_point.x, z: petrol_point.z + 42.0, w: 26.0, d: 18.0, h: 7.0, rot: r.next_f64() * 10.0 - 5.0, zone: "highway" })
+    bid += 1
+    buildings.push(Building { id: "b${bid}", kind: "shop", x: city_cx + 120.0, z: city_cz + 60.0, w: 20.0, d: 16.0, h: 6.0, rot: r.next_f64() * 10.0 - 5.0, zone: "city" })
+    bid += 1
+    buildings.push(Building { id: "b${bid}", kind: "shop", x: city_cx - 130.0, z: city_cz - 55.0, w: 18.0, d: 15.0, h: 6.0, rot: r.next_f64() * 10.0 - 5.0, zone: "city" })
+    bid += 1
+    for i in 0..16 {
+        let a = i.to_f64() / 16.0 * std.f64.TAU + r.next_f64() * 0.24
+        let rad = 95.0 + r.next_f64() * 130.0
+        let x = village_cx + std.f64.cos(a) * rad
+        let z = village_cz + std.f64.sin(a) * rad
+        if !clear_of_roads_and_water(x, z, roads, river, river_width, 16.0) { continue }
+        buildings.push(Building {
+            id: "b${bid}",
+            kind: if i % 5 == 4 { "barn" } else { "house" },
+            x, z,
+            w: 9.0 + r.next_f64() * 6.0,
+            d: 8.0 + r.next_f64() * 5.0,
+            h: 4.5 + r.next_f64() * 3.0,
+            rot: r.next_f64() * 10.0 - 5.0,
+            zone: "village",
+        })
+        bid += 1
+    }
+    for i in 0..6 {
+        buildings.push(Building {
+            id: "b${bid}",
+            kind: "market",
+            x: village_cx - 40.0 + i.to_f64() * 16.0,
+            z: village_cz - 30.0 + (i % 2).to_f64() * 58.0,
+            w: 7.0, d: 5.0, h: 3.2,
+            rot: r.next_f64() * 10.0 - 5.0,
+            zone: "village",
+        })
+        bid += 1
+    }
+
+    // Vegetation (seeded rejection sampling).
+    let vegetation: Vec<Veg> = Vec.new()
+    loop (guard: u64 = 0) {
+        if vegetation.len() >= 650 { break }
+        if guard >= 20000 { break }
+        let x = 30.0 + r.next_f64() * 2340.0
+        let z = 30.0 + r.next_f64() * 2340.0
+        if clear_of_roads_and_water(x, z, roads, river, river_width, 12.0) {
+            let in_forest = dist2d(x, z, forest_cx, forest_cz) < 620.0
+            let in_village = dist2d(x, z, village_cx, village_cz) < 320.0
+            let in_city = dist2d(x, z, city_cx, city_cz) < 430.0
+            if !in_city && (in_forest || in_village || r.next_f64() >= 0.82) {
+                let kind: str = if in_village && !in_forest { "garden_tree" } else if r.next_f64() < 0.25 { "bush" } else { "tree" }
+                vegetation.push(Veg { x, z, kind, scale: 0.7 + r.next_f64() * 0.8 })
+            }
+        }
+        continue(guard + 1)
+    }
+
+    // Spawns.
+    let player_x = city_cx - 60.0
+    let player_z = city_cz - 40.0
+    let car_point = nearest_on_road(rural_pts, city_cx + 205.0, city_cz)
+    let moto_point = nearest_on_road(rural_pts, village_cx - 150.0, village_cz)
+    let vehicles: Vec<VehicleSpawn> = Vec.new()
+    vehicles.push(VehicleSpawn { kind: "car", x: car_point.x, z: car_point.z, rot: 90.0 })
+    vehicles.push(VehicleSpawn { kind: "motorcycle", x: moto_point.x, z: moto_point.z, rot: 90.0 })
+
+    let npcs: Vec<NpcSpawn> = Vec.new()
+    for i in 0..14 {
+        let a = r.next_f64() * std.f64.TAU
+        let rad = 60.0 + r.next_f64() * 320.0
+        npcs.push(NpcSpawn {
+            role: if i % 3 == 0 { "shopkeeper" } else { "pedestrian" },
+            x: clamp(city_cx + std.f64.cos(a) * rad, 30.0, 2370.0),
+            z: clamp(city_cz + std.f64.sin(a) * rad, 30.0, 2370.0),
+        })
+    }
+    let guide_x = village_cx
+    let guide_z = village_cz
+    for i in 0..8 {
+        let a = r.next_f64() * std.f64.TAU
+        let rad = 30.0 + r.next_f64() * 180.0
+        let x = clamp(village_cx + std.f64.cos(a) * rad, 30.0, 2370.0)
+        let z = clamp(village_cz + std.f64.sin(a) * rad, 30.0, 2370.0)
+        if i == 0 { guide_x = x; guide_z = z }
+        npcs.push(NpcSpawn { role: if i == 0 { "market_guide" } else { "villager" }, x, z })
+    }
+
+    let wildlife: Vec<Vec2> = Vec.new()
+    for i in 0..22 {
+        let a = r.next_f64() * std.f64.TAU
+        let rad = r.next_f64() * 620.0 * 0.85
+        let x = clamp(forest_cx + std.f64.cos(a) * rad, 40.0, 2360.0)
+        let z = clamp(forest_cz + std.f64.sin(a) * rad, 40.0, 2360.0)
+        if clear_of_roads_and_water(x, z, roads, river, river_width, 10.0) {
+            wildlife.push(Vec2 { x, z })
+        }
+    }
+
+    let pickups: Vec<PickupSpawn> = Vec.new()
+    for i in 0..26 {
+        let x = 60.0 + r.next_f64() * 2280.0
+        let z = 60.0 + r.next_f64() * 2280.0
+        if clear_of_roads_and_water(x, z, roads, river, river_width, 6.0) {
+            pickups.push(PickupSpawn { kind: if i % 4 == 0 { "health" } else { "money" }, x, z })
+        }
+    }
+
+    // Mission chain.
+    let river_forest = nearest_on_road(river, forest_cx, forest_cz)
+    let missions: Vec<Mission> = Vec.new()
+    missions.push(Mission { id: "m1_meet_guide", title: "Meet the village guide", ox: guide_x, oz: guide_z, needs_vehicle: false, reward: 150 })
+    missions.push(Mission { id: "m2_petrol_run", title: "Take the car to the petrol station", ox: petrol_point.x, oz: petrol_point.z + 30.0, needs_vehicle: true, reward: 300 })
+    missions.push(Mission { id: "m3_forest_falls", title: "Reach the forest river bend", ox: river_forest.x, oz: river_forest.z, needs_vehicle: false, reward: 450 })
+
+    World {
+        seed,
+        size,
+        cells,
+        cell,
+        elevation,
+        biomes,
+        zones,
+        river,
+        river_width,
+        roads,
+        buildings,
+        vegetation,
+        player_x,
+        player_z,
+        vehicles,
+        npcs,
+        wildlife,
+        pickups,
+        missions,
+    }
+}
+
+test "rng state advances between draws" {
+    let r1 = Rng { state: 42 }
+    let a = r1.next_f64()
+    let b = r1.next_f64()
+    assert a >= 0.0 && a < 1.0
+    assert b >= 0.0 && b < 1.0
+    assert a != b
+    let r2 = Rng { state: 42 }
+    assert r2.next_f64() == a
+}
+
+test "world is complete and deterministic" {
+    let a = generate_world(1337)
+    let b = generate_world(1337)
+    assert a.zones.len() == 4
+    assert a.elevation.len() == 2304
+    assert a.biomes.len() == 2304
+    assert a.buildings.len() == b.buildings.len()
+    assert a.buildings.len() >= 10
+    assert a.vegetation.len() >= 400
+    assert a.missions.len() == 3
+    assert a.roads.len() == 4
+}
+
+test "coordinates stay in bounds for arbitrary seeds" (seed: u64, mut random: std.Tape) {
+    let w = generate_world(random.pick(1000000))
+    for b in w.buildings {
+        assert b.x >= 0.0 && b.x <= 2400.0
+        assert b.z >= 0.0 && b.z <= 2400.0
+    }
+    for road in w.roads {
+        assert road.pts.len() >= 2
+    }
+    assert w.river.len() == 25
+    let first = w.river[0]
+    let last = w.river[w.river.len() - 1]
+    assert first.z > last.z
+}
