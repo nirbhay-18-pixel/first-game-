@@ -4,6 +4,7 @@
 // DynamicRayCastVehicleController (mass, suspension springs, wheel raycasts, engine/brake/steer/friction),
 // and interactive dynamic rigid-body props (crates, barrels, ball) that can be pushed, picked up, dropped & thrown.
 import * as THREE from 'three';
+import { VEHICLE_SPECS } from './vehiclePhysics.js';
 
 let RAPIER = null;
 
@@ -112,8 +113,9 @@ export async function initPhysicsWorld({ sizeM, SEG, gridY, bridgeZones, staticB
     vc.indexUpAxis = 1;
     vc.setIndexForwardAxis = 2; // Rapier 0.14 setter name from official .d.ts!
 
-    const wRadius = isCar ? 0.37 : 0.35;
-    const restLen = isCar ? 0.34 : 0.30;
+    const spec = VEHICLE_SPECS[isCar ? 'car' : 'motorcycle'];
+    const wRadius = spec.wheelRadius;
+    const restLen = spec.restLength;
     const wheelDefs = isCar
       ? [
           { x: 0.95, y: -0.18, z: 1.42, front: true },
@@ -128,12 +130,13 @@ export async function initPhysicsWorld({ sizeM, SEG, gridY, bridgeZones, staticB
 
     wheelDefs.forEach((wd, i) => {
       vc.addWheel({ x: wd.x, y: wd.y, z: wd.z }, { x: 0, y: -1, z: 0 }, { x: -1, y: 0, z: 0 }, restLen, wRadius);
-      vc.setWheelSuspensionStiffness(i, isCar ? 34 : 28);
-      vc.setWheelSuspensionCompression(i, 4.4);
-      vc.setWheelSuspensionRelaxation(i, 5.2);
-      vc.setWheelMaxSuspensionTravel(i, 0.28);
-      vc.setWheelFrictionSlip(i, isCar ? 1.85 : 2.2);
-      vc.setWheelSideFrictionStiffness(i, 1.35);
+      // Phase E: suspension and grip come from the shared vehicle spec
+      vc.setWheelSuspensionStiffness(i, spec.suspensionStiffness);
+      vc.setWheelSuspensionCompression(i, spec.suspensionCompression);
+      vc.setWheelSuspensionRelaxation(i, spec.suspensionRelaxation);
+      vc.setWheelMaxSuspensionTravel(i, spec.suspensionTravel);
+      vc.setWheelFrictionSlip(i, spec.grip);
+      vc.setWheelSideFrictionStiffness(i, 1.5);
     });
     return { rb, collider, vc, wheelDefs, isCar };
   }
@@ -183,19 +186,19 @@ export async function initPhysicsWorld({ sizeM, SEG, gridY, bridgeZones, staticB
       let mesh, colDesc;
       if (d.kind === 'crate') {
         mesh = new THREE.Mesh(new THREE.BoxGeometry(d.s, d.s, d.s), crateMat);
-        colDesc = RAPIER.ColliderDesc.cuboid(d.s / 2, d.s / 2, d.s / 2).setMass(d.mass).setFriction(0.75).setRestitution(0.12);
+        colDesc = RAPIER.ColliderDesc.cuboid(d.s / 2, d.s / 2, d.s / 2).setMass(d.mass).setFriction(0.82).setRestitution(0.08);
       } else if (d.kind.startsWith('barrel')) {
         mesh = new THREE.Mesh(new THREE.CylinderGeometry(d.s, d.s, d.h, 14), d.kind === 'barrel_red' ? redBarrelMat : barrelMat);
-        colDesc = RAPIER.ColliderDesc.cylinder(d.h / 2, d.s).setMass(d.mass).setFriction(0.65).setRestitution(0.18);
+        colDesc = RAPIER.ColliderDesc.cylinder(d.h / 2, d.s).setMass(d.mass).setFriction(0.46).setRestitution(0.2);
       } else {
         mesh = new THREE.Mesh(new THREE.SphereGeometry(d.s, 14, 12), ballMat);
-        colDesc = RAPIER.ColliderDesc.ball(d.s).setMass(d.mass).setFriction(0.55).setRestitution(0.68);
+        colDesc = RAPIER.ColliderDesc.ball(d.s).setMass(d.mass).setFriction(0.42).setRestitution(0.72);
       }
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.position.set(px, py, pz);
       scene.add(mesh);
 
-      const rb = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(px, py, pz).setCanSleep(true));
+      const rb = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(px, py, pz).setCanSleep(true).setLinearDamping(0.08).setAngularDamping(0.22));
       const col = world.createCollider(colDesc, rb);
       props.push({ id: i, kind: d.kind, mesh, rb, col });
     });

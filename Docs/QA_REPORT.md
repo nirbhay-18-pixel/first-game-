@@ -161,3 +161,25 @@ Changes:
 | All test suites | worldgen + prototype + phase2 + phase3 + phase4 + phase5 | ✅ 56/56 |
 
 Not verified live: the click-to-fire pointer handler (shots were fired through the debug hook), the muzzle flash frame, ammo crate interaction and NPC startle reaction; these are covered by unit tests and code inspection only. There are still no hostile enemies — they are planned for Phase F.
+
+## Phase E — Vehicles and world physics (2026-12-30)
+
+Changes:
+- **Shared vehicle tuning (`Prototype/js/vehiclePhysics.js`, pure & unit tested)**: specs for car and motorcycle (engine force, reverse factor, brake/idle/coast forces, steering limit with high-speed reduction, top speed, reverse limit, grip and wet grip, suspension stiffness/compression/relaxation/travel, wheel radius, rest length, fallback acceleration). Functions: `engineForce` (torque curve fading near top speed, brake-before-reverse), `brakeForceFor` (handbrake, opposite-pedal braking, parked brake, coasting, engine braking), `steerLimit`, `wheelFriction`, `canExitVehicle` (max 6 m/s ≈ 22 km/h), `kmh`, `gearLabel`, and `fallbackSpeedStep`.
+- **Rapier rig (`physics.js`)**: suspension stiffness/compression/relaxation/travel, grip and wheel radius now come from the shared specs; side friction stiffness raised to 1.5. Both vehicles are still created with Rapier raycast controllers (`DynamicRayCastVehicleController`).
+- **Driving (`index.html`)**: engine/brake/steer/friction are computed from the specs; acceleration fades near top speed; pressing the opposite direction brakes first; steering tightens at speed; wet roads reduce grip; wrecked vehicles (0 HP) lose all engine power and show a one-time message; petrol repair clears the wrecked flag. Vehicle gear display uses `gearLabel`.
+- **No-Rapier fallback kept and aligned**: terrain-following fallback now uses `fallbackSpeedStep`, the same steering limit, spec top speed/reverse limits, crash damage, and front-wheel steering visuals in addition to wheel spin.
+- **Collision reliability**: a safety check in the physics sync puts a vehicle back on the terrain surface if it ever falls more than 3 m below it (velocity reset). Entering/exiting: exit is blocked above 22 km/h; the exit position tries right side, left side, then behind, picks the first spot clear of buildings/trees, and resets the player capsule to standing.
+- **Vehicle camera**: `V` while driving toggles between the chase camera and a close bonnet/rider camera. Chase camera alignment speed rises with vehicle speed and FOV gets a small speed kick.
+- **Object physics**: prop materials retuned — crate friction 0.82/restitution 0.08, barrels 0.46/0.20, ball 0.42/0.72, with linear/angular damping so props settle instead of sliding forever.
+- **Test hook**: `__BLOODWORLD_ENTER_VEHICLE__(index)` enters a vehicle for automated QA; state probe now lists vehicles and the camera mode.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Syntax check (all modules + index module) | `node --check` | ✅ pass |
+| Phase E tests (`Tests/phase6.test.mjs`) | `node --test Tests/phase6.test.mjs` | ✅ 7/7 (specs, engine torque curve, brake logic, steering/grip, exit safety/gears, fallback integration, wiring) |
+| Live simulation with Rapier 3D ON (car) | `__BLOODWORLD_ENTER_VEHICLE__(0)` + ticked input | ✅ both spawned vehicles have Rapier rigs; holding W for 2.5 s reached 6.82 m/s (25 km/h) and moved 9.5 m; braking for 2 s stopped the car (7.34 → −0.06 m/s); exit was blocked at 7.34 m/s and allowed after stopping (player grounded, capsule back to 0.55); close camera toggled with `V` |
+| Close vehicle camera | Screenshot | ✅ bonnet view along the car heading on the city road, 0 console errors |
+| All test suites | worldgen + prototype + phase2..phase6 | ✅ 63/63 |
+
+Not verified live: the no-Rapier vehicle fallback (unit tested only), the under-terrain safety reset (not triggered), the clear-exit-spot search next to a wall, and the wrecked-state message (damage taken by driving into a building was not triggered in the browser this pass; crash damage rules are unit tested). Top speed on an open road was not reached in the ticked test.

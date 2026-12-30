@@ -201,7 +201,7 @@
     <div id="vehinfo" class="card">
       <div id="vehHeader"><span id="vehGear">P</span><div><span id="vehspeed">0</span><span id="vehUnit">km/h</span></div></div>
       <div class="bar"><i id="vehhp"></i></div>
-      <div id="vehHints">Space brake · L lights · H horn · E exit</div>
+      <div id="vehHints">Space brake · V camera · L lights · H horn · E exit</div>
     </div>
   </div>
 
@@ -247,7 +247,7 @@
     <div id="controlsBlock" class="hidden" style="font-size:12.5px;color:#c2d4ec;line-height:1.6;margin-top:8px;">
       <b>On Foot:</b> WASD move · Shift sprint · Space jump · C crouch · E interact/door/vehicle · G grab/throw physics prop · F eat snack<br>
       <b>Combat:</b> Click fire (first or third person) · R reload · 1 pistol · 2 rifle · resupply at the ammo crate near the safehouse<br>
-      <b>Driving:</b> W/S throttle/reverse · A/D steer · Space brake · L headlights · H horn · E exit<br>
+      <b>Driving:</b> W/S throttle/reverse · A/D steer · Space brake · V close/chase camera · L headlights · H horn · E exit (under 22 km/h)<br>
       <b>Camera &amp; UI:</b> Drag mouse orbit · Wheel zoom · V first/third person · M world map · I/Tab inventory · Esc pause
     </div>
     <button id="btnQuit">Quit</button>
@@ -342,6 +342,7 @@ import { PLAYER, approach, capsuleCenterHeight, capsuleHalfHeight, eyeHeight, mo
 import { WEAPONS, createLoadout, activeWeapon, switchWeapon, tickWeapons, startReload, fireWeapon, resupplyAmmo, spreadDirection, hitscan, hitDamage, rayBoxes2D, applyDamage, isDry } from './js/weapons.js';
 import { buildTrainingTargets, buildAmmoCrate } from './js/targets.js';
 import { createWeaponViewModels } from './js/viewmodel.js';
+import { vehicleSpec, engineForce as calcEngineForce, brakeForceFor, steerLimit, wheelFriction, canExitVehicle, kmh, gearLabel, fallbackSpeedStep, EXIT_MAX_SPEED } from './js/vehiclePhysics.js';
 
 // ------------------------------------------------------------------ utils
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -763,7 +764,7 @@ const loadFromSlot = i => { try { const s = JSON.parse(localStorage.getItem(slot
 // ------------------------------------------------------------------ input & interactions
 const keys = {};
 let camYaw = -0.98, camPitch = 0.24, camDist = 9.0;
-let firstPerson = false, fpBlend = 0;
+let firstPerson = false, fpBlend = 0, vehicleCamClose = false;
 let dragging = false, lastMX = 0, lastMY = 0;
 const _camTP = new THREE.Vector3(), _camFP = new THREE.Vector3(), _camPos = new THREE.Vector3(), _camLookTP = new THREE.Vector3(), _camLookFP = new THREE.Vector3(), _aim = new THREE.Vector3();
 
@@ -777,10 +778,15 @@ addEventListener('keydown', e => {
   if (G.paused || G.modalOpen) return;
   if (e.code === 'KeyE') tryInteract();
   if (e.code === 'KeyG') toggleGrabProp();
-  if (e.code === 'KeyV' && playerState && !playerState.inVehicle) {
-    firstPerson = !firstPerson;
-    if (!firstPerson) camPitch = clamp(camPitch, 0.06, 1.32);
-    showToast(firstPerson ? 'First-person view' : 'Third-person view', 1.4);
+  if (e.code === 'KeyV' && playerState) {
+    if (playerState.inVehicle) {
+      vehicleCamClose = !vehicleCamClose;
+      showToast(vehicleCamClose ? 'Close vehicle camera' : 'Chase vehicle camera', 1.4);
+    } else {
+      firstPerson = !firstPerson;
+      if (!firstPerson) camPitch = clamp(camPitch, 0.06, 1.32);
+      showToast(firstPerson ? 'First-person view' : 'Third-person view', 1.4);
+    }
   }
   if (e.code === 'KeyF') useSnack();
   if (e.code === 'Digit1') selectWeaponSlot(0);
@@ -1007,7 +1013,7 @@ function tryInteract() {
     const v = playerState.inVehicle, petrol = interactables.find(i => i.kind === 'petrol');
     if (petrol && Math.hypot(v.x - petrol.x, v.z - petrol.z) < petrol.r && Math.abs(v.speed) < 2.2) {
       if (v.health >= 100) { showDialogue('Petrol Pump', 'Vehicle already in top shape.'); return; }
-      if (G.money >= 100) { G.money -= 100; v.health = 100; showDialogue('Petrol Pump', 'Vehicle repaired (-$100).'); AudioSys.blip(880); updateMissionHUD(); }
+      if (G.money >= 100) { G.money -= 100; v.health = 100; v._wrecked = false; showDialogue('Petrol Pump', 'Vehicle repaired (-$100).'); AudioSys.blip(880); updateMissionHUD(); }
       else showDialogue('Petrol Pump', 'Repairs cost $100.');
       return;
     }
@@ -1040,6 +1046,7 @@ function tryInteract() {
 function enterVehicle(v) {
   if (heldProp) toggleGrabProp();
   playerState.inVehicle = v; v.driver = true; playerObj.visible = false;
+  vehicleCamClose = false;
   $('vehinfo').style.display = 'block';
   camYaw = v.yaw + Math.PI;
   AudioSys.blip(420, 0.15);
@@ -1047,11 +1054,24 @@ function enterVehicle(v) {
 }
 function exitVehicle() {
   const v = playerState.inVehicle; if (!v) return;
-  v.driver = false; v.braking = false; playerState.inVehicle = null;
+  if (!canExitVehicle(v.speed)) { showToast(`Slow down below ${Math.round(EXIT_MAX_SPEED * 3.6)} km/h to exit`, 1.4); return; }
+  v.driver = false; v.braking = false; playerState.inVehicle = null; vehicleCamClose = false;
   const rx = Math.cos(v.yaw), rz = -Math.sin(v.yaw);
-  playerState.x = clamp(v.x + rx * 3.1, 8, SIZE_M() - 8); playerState.z = clamp(v.z + rz * 3.1, 8, SIZE_M() - 8);
+  const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+  // Pick the first clear exit spot: right side, left side, then behind the vehicle
+  let ex = clamp(v.x + rx * 3.1, 8, SIZE_M() - 8), ez = clamp(v.z + rz * 3.1, 8, SIZE_M() - 8);
+  for (const [ox, oz] of [[rx * 3.1, rz * 3.1], [-rx * 3.1, -rz * 3.1], [-fx * 3.8, -fz * 3.8]]) {
+    const cx = clamp(v.x + ox, 8, SIZE_M() - 8), cz = clamp(v.z + oz, 8, SIZE_M() - 8);
+    const solved = collideStatic2D({ x: cx, z: cz }, 0.45);
+    if (Math.hypot(solved.x - cx, solved.z - cz) < 0.08) { ex = cx; ez = cz; break; }
+  }
+  playerState.x = ex; playerState.z = ez;
   playerState.y = groundYAt(playerState.x, playerState.z); playerState.vy = 0;
-  if (playerPhys) { const p3 = toThree(playerState.x, playerState.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z }); }
+  playerState.crouch = false; playerState.crouchBlend = 0;
+  if (playerPhys) {
+    playerPhys.setCapsuleHalfHeight(capsuleHalfHeight(0));
+    const p3 = toThree(playerState.x, playerState.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z });
+  }
   playerObj.visible = !firstPerson; $('vehinfo').style.display = 'none'; AudioSys.setEngine(0, false);
 }
 
@@ -1189,54 +1209,56 @@ function physicsStep(dtFixed) {
   }
 
   // 4) Dynamic Raycast Vehicles (real Rapier spring-damper suspension, wheel contacts, friction & mass!)
-  const grip = lerp(1.0, 0.72, G.wetness);
   for (const v of vehicles) {
+    const spec = vehicleSpec(v.kind);
+    const isCar = v.kind === 'car';
+    const gas = v.driver ? ((keys.KeyW || keys.ArrowUp) ? 1 : 0) : 0;
+    const rev = v.driver ? ((keys.KeyS || keys.ArrowDown) ? 1 : 0) : 0;
+    const steerIn = v.driver ? (((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0)) : 0;
+    const brake = v.driver && !!keys.Space;
+    const power = vehiclePowerFactor(v.health);
     if (!v.physRig) {
-      // Fallback vehicle without Rapier: simple terrain-following drive so the game stays playable
-      const gas = v.driver ? ((keys.KeyW || keys.ArrowUp) ? 1 : 0) : 0;
-      const rev = v.driver ? ((keys.KeyS || keys.ArrowDown) ? 1 : 0) : 0;
-      const steerIn = v.driver ? (((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0)) : 0;
-      const brake = v.driver && !!keys.Space;
-      const isCar = v.kind === 'car';
-      const maxSpd = isCar ? 30 : 34;
+      // Fallback vehicle without Rapier: terrain-following drive with the same spec values
       const prevSpd = v.speed;
-      v.speed += (gas - rev) * (isCar ? 9.5 : 12) * vehiclePowerFactor(v.health) * dtFixed;
-      if (brake) v.speed *= Math.max(0, 1 - 5 * dtFixed);
-      v.speed *= Math.max(0, 1 - 0.55 * dtFixed);
-      v.speed = clamp(v.speed, -maxSpd * 0.4, maxSpd);
-      v.steerAngle = lerp(v.steerAngle, steerIn * 0.5, Math.min(1, dtFixed * 8));
-      v.yaw = (v.yaw + v.steerAngle * (v.speed / maxSpd) * 2.2 * dtFixed) % (Math.PI * 2);
+      v.speed = fallbackSpeedStep(spec, v.speed, { gas, rev, brake, driver: !!v.driver, power }, dtFixed);
+      v.steerAngle = lerp(v.steerAngle, steerIn * steerLimit(spec, v.speed), Math.min(1, dtFixed * spec.steerRate));
+      v.yaw = (v.yaw + v.steerAngle * (v.speed / spec.maxSpeed) * 2.2 * dtFixed) % (Math.PI * 2);
       const moved = collideStatic2D({ x: v.x + Math.sin(v.yaw) * v.speed * dtFixed, z: v.z + Math.cos(v.yaw) * v.speed * dtFixed }, isCar ? 2.2 : 0.8);
       const want = Math.abs(v.speed) * dtFixed;
       if (want > 1e-4 && Math.hypot(moved.x - v.x, moved.z - v.z) < want * 0.4) {
         const hit = vehicleImpactDamage(prevSpd, 0); v.speed *= 0.15;
-        if (hit > 0) { v.health = Math.max(0, v.health - hit); if (v.driver) { showToast(`Crash! Vehicle HP ${Math.round(v.health)}`, 1.8); AudioSys.burst(160, 0.16, 0.22, 'lowpass'); } }
+        if (hit > 0) {
+          v.health = Math.max(0, v.health - hit);
+          if (v.driver) { showToast(`Crash! Vehicle HP ${Math.round(v.health)}`, 1.8); AudioSys.burst(160, 0.16, 0.22, 'lowpass'); }
+          if (v.health <= 0 && !v._wrecked) { v._wrecked = true; if (v.driver) showToast('Vehicle wrecked — repair it at the petrol pump', 2.4); }
+        }
       }
       v.x = moved.x; v.z = moved.z;
       const gy = groundYAt(v.x, v.z), p3 = toThree(v.x, v.z);
       v.mesh.position.set(p3.x, gy + (isCar ? 0.08 : 0.12), p3.z);
       v.mesh.rotation.set(0, Math.PI - v.yaw, 0);
-      for (const wp of v.mesh.userData.wheelPivots) wp.spinGroup.rotation.x += (v.speed * dtFixed) / wp.radius;
+      // Wheel spin + front wheel steering visuals
+      const wp = v.mesh.userData.wheelPivots;
+      wp.forEach((w, i) => {
+        w.spinGroup.rotation.x += (v.speed * dtFixed) / w.radius;
+        w.steerPivot.rotation.y = (i < (isCar ? 2 : 1)) ? v.steerAngle : 0;
+      });
       v.braking = brake;
       continue;
     }
-    const { vc, rb, wheelDefs, isCar } = v.physRig;
-    const gas = v.driver ? ((keys.KeyW || keys.ArrowUp) ? 1 : 0) : 0;
-    const rev = v.driver ? ((keys.KeyS || keys.ArrowDown) ? 1 : 0) : 0;
-    const steerIn = v.driver ? (((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0)) : 0;
-    const brake = v.driver && !!keys.Space;
+    const { vc, rb, wheelDefs } = v.physRig;
     v.braking = brake || (rev > 0 && v.speed > 0.8);
 
-    const engineForce = (gas - rev) * (isCar ? 3800 : 1950) * vehiclePowerFactor(v.health);
-    const brakeForce = brake ? 180 : (v.driver ? (gas === 0 && rev === 0 ? 18 : 0) : 85);
-    const steerTarget = steerIn * (isCar ? 0.52 : 0.48);
-    v.steerAngle = lerp(v.steerAngle, steerTarget, Math.min(1, dtFixed * 8));
+    const eForce = calcEngineForce(spec, { gas, rev, speed: v.speed, power });
+    const bForce = brakeForceFor(spec, { brake, driver: !!v.driver, gas, rev, speed: v.speed });
+    const steerTarget = steerIn * steerLimit(spec, v.speed);
+    v.steerAngle = lerp(v.steerAngle, steerTarget, Math.min(1, dtFixed * spec.steerRate));
 
     wheelDefs.forEach((wd, i) => {
-      vc.setWheelEngineForce(i, wd.front ? engineForce * 0.45 : engineForce);
-      vc.setWheelBrake(i, brakeForce);
+      vc.setWheelEngineForce(i, wd.front ? eForce * spec.frontDriveShare : eForce);
+      vc.setWheelBrake(i, bForce);
       vc.setWheelSteering(i, wd.front ? v.steerAngle : 0);
-      vc.setWheelFrictionSlip(i, (isCar ? 1.85 : 2.2) * grip);
+      vc.setWheelFrictionSlip(i, wheelFriction(spec, G.wetness));
     });
     vc.updateVehicle(dtFixed);
 
@@ -1267,6 +1289,11 @@ function physicsStep(dtFixed) {
     v.mesh.quaternion.set(r.x, r.y, r.z, r.w);
     const cXZ = fromThree(t.x, t.z);
     v.x = cXZ.x; v.z = cXZ.z;
+    // Safety net: if physics ever pushes a vehicle under the terrain, put it back on the surface
+    if (t.y < groundYAt(cXZ.x, cXZ.z) - 3) {
+      rb.setTranslation({ x: t.x, y: groundYAt(cXZ.x, cXZ.z) + 1.2, z: t.z }, true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true); rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    }
     const eu = new THREE.Euler().setFromQuaternion(v.mesh.quaternion, 'YXZ');
     v.yaw = Math.PI - eu.y;
     const prevV = v.speed;
@@ -1277,6 +1304,7 @@ function physicsStep(dtFixed) {
       if (hit > 0) {
         v.health = Math.max(0, v.health - hit);
         if (v.driver) { showToast(`Crash! Vehicle HP ${Math.round(v.health)}`, 1.8); AudioSys.burst(160, 0.16, 0.22, 'lowpass'); }
+        if (v.health <= 0 && !v._wrecked) { v._wrecked = true; if (v.driver) showToast('Vehicle wrecked — repair it at the petrol pump', 2.4); }
       }
     }
     v._prevValid = true;
@@ -1303,13 +1331,12 @@ function physicsStep(dtFixed) {
     }
     if (v.driver) {
       playerState.x = v.x; playerState.z = v.z; playerState.y = t.y; playerState.yaw = v.yaw;
-      const kmh = Math.round(Math.abs(v.speed) * 3.6);
-      $('vehspeed').textContent = kmh;
-      $('vehGear').textContent = v.speed < -0.5 ? 'R' : (kmh < 2 ? 'P' : `D${Math.min(5, 1 + Math.floor(kmh / 24))}`);
+      $('vehspeed').textContent = kmh(v.speed);
+      $('vehGear').textContent = gearLabel(v.speed);
       $('vehhp').style.width = v.health + '%';
       $('vehhp').style.background = v.health < 35 ? '#e25343' : '#58c97a';
       AudioSys.setEngine(clamp(Math.abs(v.speed) / (isCar ? 32 : 38), 0, 1), true, !isCar);
-      if (Math.abs(v.speed) > 2 && !dragging) camYaw = lerpAngle(camYaw, v.yaw + Math.PI, Math.min(1, dtFixed * 2.2));
+      if (Math.abs(v.speed) > 2 && !dragging && !vehicleCamClose) camYaw = lerpAngle(camYaw, v.yaw + Math.PI, Math.min(1, dtFixed * (2.4 + Math.abs(v.speed) * 0.06)));
     }
   }
   if (!playerState.inVehicle) AudioSys.setEngine(0, false);
@@ -1505,6 +1532,17 @@ function updateCamera(dt) {
   const nf = approach(camera.fov, targetFov, dt * 38);
   if (Math.abs(nf - camera.fov) > 0.001) { camera.fov = nf; camera.updateProjectionMatrix(); }
   if (playerObj) playerObj.visible = !playerState.inVehicle && fpBlend < 0.6;
+
+  // Close vehicle camera (V while driving): bonnet / rider view along the vehicle heading
+  if (playerState.inVehicle && vehicleCamClose && playerState.inVehicle.mesh) {
+    const vm = playerState.inVehicle.mesh;
+    _aim.set(0, 0, 1).applyQuaternion(vm.quaternion);
+    _camPos.copy(vm.position).addScaledVector(_aim, -0.1);
+    _camPos.y += playerState.inVehicle.kind === 'car' ? 1.32 : 1.45;
+    _camLookFP.copy(_camPos).addScaledVector(_aim, 12); _camLookFP.y += 0.08;
+    camera.position.copy(_camPos); camera.lookAt(_camLookFP);
+    return;
+  }
 
   const base = toThree(f.x, f.z);
   const fy = playerState.inVehicle ? groundYAt(f.x, f.z) + 1.8 : playerState.y + lerp(1.75, 1.25, cb) - dip;
@@ -1772,6 +1810,7 @@ function renderFrame() {
 // Deterministic test hooks: set a key state and advance the simulation without requestAnimationFrame.
 window.__BLOODWORLD_KEY__ = (code, down) => { keys[code] = !!down; };
 window.__BLOODWORLD_FIRE__ = () => fireCurrentWeapon();
+window.__BLOODWORLD_ENTER_VEHICLE__ = (index = 0) => { const v = vehicles[index]; if (!v || !playerState || playerState.inVehicle) return false; enterVehicle(v); return true; };
 window.__BLOODWORLD_LOOK__ = (yaw, pitch) => { camYaw = yaw; camPitch = clamp(pitch, -1.15, 1.32); };
 window.__BLOODWORLD_TICK__ = (frames = 1, dt = FIXED_DT) => {
   for (let i = 0; i < frames; i++) { physicsStep(dt); simTime += dt; updateVisualEntities(dt); updateWorld(dt); updateCamera(dt); updateHUD(dt); }
@@ -1809,6 +1848,8 @@ window.__BLOODWORLD_STATE__ = () => ({
   mergeStats,
   combat: loadout ? (() => { const w = activeWeapon(loadout); return { weapon: w.id, mag: w.mag, reserve: w.reserve, reloading: w.reloading, kills: loadout.kills }; })() : null,
   targets: targetsSys ? targetsSys.targets.map(t => ({ id: t.id, x: +t.x.toFixed(2), y: +t.y.toFixed(2), z: +t.z.toFixed(2), hp: t.health, alive: t.alive })) : [],
+  vehicles: vehicles.map(v => ({ kind: v.kind, x: +v.x.toFixed(1), z: +v.z.toFixed(1), speed: +v.speed.toFixed(2), health: Math.round(v.health), driver: !!v.driver, rapier: !!v.physRig })),
+  vehicleCamClose,
   treeChunks: vegSys?.treeChunks || 0,
   propsCount: physicsProps.length,
   doorsCount: citySys?.doors.length || 0,
