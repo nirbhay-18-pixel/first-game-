@@ -90,3 +90,30 @@ Not verified in the browser this pass: fall-damage event, vehicle crash damage, 
 Exit criteria for claiming each of those: successful `scripts/Build-BloodWorld.ps1` run,
 PIE playthrough of missions 1–3, save→reload round-trip, and a profile capture — recorded
 in an updated revision of this file. Nothing above is claimed done before that evidence exists.
+
+## Phase B — Environment and graphics optimization (2026-12-30)
+
+Changes:
+- **Quality presets (`Prototype/js/quality.js`)**: Low / Medium / High / Ultra replace the old five-step list. Each preset sets pixel ratio, shadow on/off and shadow map size, grass count, grass fade distance and density, tree LOD distances, bloom and ambient-occlusion strength. Old saved presets 3–4 clamp to Ultra.
+- **Post effects (`Prototype/js/postfx.js`)**: scene renders into an HDR target (half-float when available), then depth-based SSAO (half res), threshold bloom with two separable gaussian iterations (quarter res), and a composite pass with ACES filmic tone mapping + sRGB. Low disables post effects; Medium enables bloom only; High and Ultra enable bloom + AO. Bloom and AO each have a user checkbox in Settings and the Pause menu (an effect only runs when the preset allows it). If WebGL2 render targets are unavailable, the game renders directly.
+- **Vegetation (`Prototype/js/vegetation.js`)**:
+  - Hero plaza trees are merged into 2 meshes each (bark + leaves) instead of ~11, keeping seeded shape variation and shared cached materials.
+  - Forest trees are split into 140 m chunks; each chunk is an InstancedMesh with its own bounding sphere and `frustumCulled = true`. Distance LOD hides branches/leaves beyond `treeLeafLod` and the whole chunk beyond `treeFarLod`.
+  - Grass is split into 160 m chunks (420 chunks), each frustum culled. Distance culling hides chunks past the fade distance, and the grass shader shrinks tufts smoothly to zero before that (no popping). Lower presets also thin chunks deterministically when the preset is changed at runtime. Tree/boulder collision lists are unchanged.
+- **Static mesh merge (`Prototype/js/merge.js`)**: all static opaque `MeshStandardMaterial` meshes without custom shaders, alpha test or transparency are merged into one mesh per material + shadow flags. Dynamic objects (player, NPCs, wildlife, vehicles, traffic, doors, pickups, markers, weather, physics props) and instanced meshes are skipped. In the running game this merged 712 meshes into 27 merged meshes (685 fewer draw calls).
+- **Terrain (`Prototype/js/terrain.js`)**: added high-frequency grass/dirt micro-detail sampling and large-scale macro colour variation to break up visible tiling.
+- **Lighting (`Prototype/js/sky.js`)**: slightly reduced sun and hemisphere intensity to balance the added bloom/AO; shadow radius set for softer edges.
+- **Debug**: `window.__BLOODWORLD_BENCH__(frames)` renders frames with a GPU readback and returns average frame time, draw calls and triangles; `window.__BLOODWORLD_STATE__()` now also reports quality, post-fx info, draw calls, triangles, grass/tree chunk counts, visible grass and merge stats.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Syntax check (all modules + index module) | `node --check` | ✅ pass |
+| BloodCore generator tests | `node --test BloodCore/reference-generator/tests/worldgen.test.mjs` | ✅ 9/9 |
+| Prototype tests | `node --test Tests/prototype.test.mjs` | ✅ 15/15 |
+| Phase 2 tests | `node --test Tests/phase2.test.mjs` | ✅ 7/7 |
+| Phase B tests (`Tests/phase3.test.mjs`) | `node --test Tests/phase3.test.mjs` | ✅ 8/8 (presets, gating, mesh merger, chunking/LOD wiring, postfx pipeline) |
+| Live browser run (local preview, 1600×900 viewport) | All four presets switched at runtime | ✅ 0 console errors, 0 failed requests; Low/Medium/High/Ultra all render; drawing buffer 1400×787 / 1700×956 / 2000×1125 / 2500×1406 (devicePixelRatio 1.25); `Rapier 3D ON`; static merge 712 → 27 meshes; hero trees, grass, buildings, roads and plaza render correctly |
+| Draw calls at High (all render passes) | `__BLOODWORLD_BENCH__` | 1644 before this pass → 1129 after merge + grass chunking |
+| Frame time in preview browser (Intel UHD Graphics via ANGLE, NOT the RTX 4050) | `__BLOODWORLD_BENCH__` steady readings | Low 32.9 ms (30 fps) @1400×787 · Medium 47.1 ms @1700×956 · High 67.5 ms (15 fps) @2000×1125 · Ultra 60.3 ms @2003×1125–2500×1406 |
+
+Honest limits: the preview browser on this machine runs on the **Intel UHD integrated GPU**, not the RTX 4050, so these frame times are a lower bound and do not verify the 60 FPS target on the target laptop GPU. The local browser tab also pauses `requestAnimationFrame`, so frame timing was measured with the synchronous readback benchmark instead of the in-game FPS counter. On the integrated GPU the pipeline is fill-rate bound (frame time scales with pixel count), so Medium is the safer default there; High (pixel ratio 1.0) remains the default for the RTX 4050.

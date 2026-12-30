@@ -212,10 +212,12 @@
     <div id="settingsBlock" class="hidden">
       <h3>Graphics &amp; Audio</h3>
       <div class="row"><label>Quality preset</label><select id="setQuality">
-        <option value="0">Low</option><option value="1">Medium-Low</option><option value="2" selected>Medium (RTX 4050)</option><option value="3">High</option><option value="4">Epic</option></select></div>
+        <option value="0">Low</option><option value="1">Medium</option><option value="2" selected>High (RTX 4050)</option><option value="3">Ultra</option></select></div>
       <div class="row"><label>Master volume</label><input id="setVol" type="range" min="0" max="100" value="80"></div>
       <div class="row"><label>Mouse sensitivity</label><input id="setSens" type="range" min="2" max="15" value="6"></div>
       <div class="row"><label>Invert Y axis</label><input id="setInvert" type="checkbox"></div>
+      <div class="row"><label>Bloom (Medium+)</label><input id="setBloom" type="checkbox"></div>
+      <div class="row"><label>Ambient occlusion (High+)</label><input id="setAO" type="checkbox"></div>
       <div class="row"><label>Starting time</label><select id="setStartHour">
         <option value="7">07:00 Sunrise</option><option value="10" selected>10:00 Morning</option><option value="14">14:00 Afternoon</option><option value="18.1">18:05 Golden Hour</option><option value="22">22:00 Night</option></select></div>
     </div>
@@ -245,11 +247,13 @@
     </div>
     <h3>Settings &amp; Environment</h3>
     <div class="row"><label>Quality preset</label><select id="pauseQuality">
-      <option value="0">Low</option><option value="1">Medium-Low</option><option value="2">Medium (RTX 4050)</option><option value="3">High</option><option value="4">Epic</option></select></div>
+      <option value="0">Low</option><option value="1">Medium</option><option value="2">High (RTX 4050)</option><option value="3">Ultra</option></select></div>
     <div class="row"><label>Master volume</label><input id="pauseVol" type="range" min="0" max="100" value="80"></div>
     <div class="row"><label>Time of day</label><input id="pauseHour" type="range" min="0" max="23.9" step="0.1" value="10"><span id="pauseHourLbl" style="width:42px;font-size:12px;text-align:right">10:00</span></div>
     <div class="row"><label>Weather</label><select id="pauseWeather">
-      <option value="Clear">Clear</option><option value="Cloudy">Cloudy</option><option value="Rain">Rain</option><option value="Storm">Storm</option></select></div>
+      <option value="Clear">Clear</option><option value="Cloudy">Cloudy</option><option value="Rain">Rain</option>      <option value="Storm">Storm</option></select></div>
+    <div class="row"><label>Bloom</label><input id="pauseBloom" type="checkbox"></div>
+    <div class="row"><label>Ambient occlusion</label><input id="pauseAO" type="checkbox"></div>
     <button id="btnPauseQuit">Return to Main Menu</button>
     <div id="pauseStatus"></div>
   </div>
@@ -307,6 +311,9 @@ import { makeCharacter, animateCharacter } from './js/character.js';
 import { makeVehicleMesh } from './js/vehicles.js';
 import { initPhysicsWorld } from './js/physics.js';
 import { fallDamage, vehicleImpactDamage, vehiclePowerFactor } from './js/stats.js';
+import { qualityPreset, normalizeQuality, effectivePostFx } from './js/quality.js';
+import { createPostFX } from './js/postfx.js';
+import { mergeStaticMeshes } from './js/merge.js';
 
 // ------------------------------------------------------------------ utils
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -405,8 +412,9 @@ const AudioSys = {
 };
 
 // ------------------------------------------------------------------ settings / save
-const Settings = { quality: 2, volume: 0.8, invertY: false, mouseSens: 0.0055, startHour: 10 };
+const Settings = { quality: 2, volume: 0.8, invertY: false, mouseSens: 0.0055, startHour: 10, bloom: true, ao: true };
 try { Object.assign(Settings, JSON.parse(localStorage.getItem('bloodworld_settings') || '{}')); } catch (_) {}
+Settings.quality = normalizeQuality(Settings.quality);
 const persistSettings = () => { try { localStorage.setItem('bloodworld_settings', JSON.stringify(Settings)); } catch (_) {} };
 const slotKey = i => `bloodworld_slot${i}`;
 const slotExists = i => { try { return !!localStorage.getItem(slotKey(i)); } catch (_) { return false; } };
@@ -442,6 +450,8 @@ const headingThree = yaw => Math.PI - yaw;
 
 // ------------------------------------------------------------------ globals
 let renderer, scene, camera, fog, TEX, skySys, waterSys, terrainSys, vegSys, citySys, phys;
+let postfx = null;
+let mergeStats = null;
 let playerObj, playerState, playerPhys = null;
 let heldProp = null;
 let physicsProps = [];
@@ -487,6 +497,7 @@ function initThree() {
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.info.autoReset = false;
   $('app').appendChild(renderer.domElement);
 
   TEX = buildTextures(renderer);
@@ -496,25 +507,32 @@ function initThree() {
   scene.fog = fog;
   camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.15, 7500);
   skySys = createSkyAndLighting(scene, renderer);
+  postfx = createPostFX(renderer);
 
   addEventListener('resize', () => {
     camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+    if (postfx) postfx.resize();
     renderer.setSize(innerWidth, innerHeight);
   });
   applyQuality();
 }
 function applyQuality() {
-  const q = Settings.quality;
-  const pr = q === 0 ? 0.7 : (q === 1 ? 0.85 : (q === 2 ? 1.0 : (q === 3 ? 1.15 : 1.35)));
-  renderer.setPixelRatio(Math.min(devicePixelRatio * pr, 2));
+  Settings.quality = normalizeQuality(Settings.quality);
+  const preset = qualityPreset(Settings.quality);
+  renderer.setPixelRatio(Math.min(devicePixelRatio * preset.pixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
-  renderer.shadowMap.enabled = q >= 1;
-  skySys.sunLight.castShadow = q >= 1;
-  const sm = q >= 4 ? 4096 : (q >= 2 ? 2048 : 1024);
+  renderer.shadowMap.enabled = preset.shadows;
+  skySys.sunLight.castShadow = preset.shadows;
+  const sm = preset.shadowMapSize;
   if (skySys.sunLight.shadow.mapSize.x !== sm) {
     skySys.sunLight.shadow.mapSize.set(sm, sm);
     if (skySys.sunLight.shadow.map) { skySys.sunLight.shadow.map.dispose(); skySys.sunLight.shadow.map = null; }
   }
+  if (postfx) postfx.resize();
+  if (vegSys) vegSys.setPreset(preset);
+  const qs = $('setQuality'), pq = $('pauseQuality');
+  if (qs) qs.value = String(Settings.quality);
+  if (pq) pq.value = String(Settings.quality);
 }
 
 // ------------------------------------------------------------------ entities
@@ -1202,7 +1220,7 @@ function updateWorld(dt) {
   const fp = toThree(focus.x, focus.z); fp.y = groundYAt(focus.x, focus.z);
   const lighting = skySys.update(G.hour, G.weather, G.thunderFlash, fp, camera.position, simTime, fog);
   waterSys.update(simTime, lighting, fog);
-  vegSys.update(simTime, G.weather);
+  vegSys.update(simTime, G.weather, camera.position);
 
   // Weather transitions & wetness
   G.weatherTimer -= dt;
@@ -1416,6 +1434,7 @@ function togglePause(force) {
   $('pauseMenu').classList.toggle('hidden', !G.paused);
   if (G.paused) {
     $('pauseQuality').value = String(Settings.quality); $('pauseVol').value = Math.round(Settings.volume * 100);
+    $('pauseBloom').checked = Settings.bloom !== false; $('pauseAO').checked = Settings.ao !== false;
     $('pauseHour').value = G.hour.toFixed(1);
     const H = Math.floor(G.hour), M = Math.floor((G.hour - H) * 60);
     $('pauseHourLbl').textContent = `${String(H).padStart(2, '0')}:${String(M).padStart(2, '0')}`;
@@ -1439,8 +1458,11 @@ function wireMenus() {
   $('btnMenuControls').onclick = () => $('controlsBlock').classList.toggle('hidden');
   $('btnQuit').onclick = () => $('statusMsg').textContent = 'Close this tab to quit the prototype.';
   $('setQuality').value = String(Settings.quality); $('setVol').value = Math.round(Settings.volume * 100);
-  $('setSens').value = Math.round(Settings.mouseSens * 1000); $('setInvert').checked = !!Settings.invertY; $('setStartHour').value = String(Settings.startHour);
-  $('setQuality').onchange = e => { Settings.quality = +e.target.value; persistSettings(); applyQuality(); };
+  $('setSens').value = Math.round(Settings.mouseSens * 1000);   $('setInvert').checked = !!Settings.invertY; $('setStartHour').value = String(Settings.startHour);
+  $('setBloom').checked = Settings.bloom !== false; $('setAO').checked = Settings.ao !== false;
+  $('setBloom').onchange = e => { Settings.bloom = e.target.checked; persistSettings(); };
+  $('setAO').onchange = e => { Settings.ao = e.target.checked; persistSettings(); };
+  $('setQuality').onchange = e => { Settings.quality = normalizeQuality(e.target.value); persistSettings(); applyQuality(); };
   $('setVol').oninput = e => { Settings.volume = +e.target.value / 100; persistSettings(); if (AudioSys.master) AudioSys.master.gain.value = Settings.volume; };
   $('setSens').oninput = e => { Settings.mouseSens = +e.target.value / 1000; persistSettings(); };
   $('setInvert').onchange = e => { Settings.invertY = e.target.checked; persistSettings(); };
@@ -1451,7 +1473,9 @@ function wireMenus() {
   $('btnSave').onclick = () => { const i = +$('pauseSlot').value; $('pauseStatus').textContent = saveToSlot(i) ? `Saved to Slot ${i}.` : 'Save failed.'; refreshSlotLines(); };
   $('btnLoad').onclick = () => { const i = +$('pauseSlot').value; if (loadFromSlot(i)) { togglePause(false); showToast(`Loaded Slot ${i}`); } else $('pauseStatus').textContent = `Slot ${i} empty.`; };
   $('btnPauseQuit').onclick = () => { G.paused = false; G.menuOpen = true; closeModals(); $('pauseMenu').classList.add('hidden'); $('mainMenu').classList.remove('hidden'); $('hud').classList.add('hidden'); refreshSlotLines(); };
-  $('pauseQuality').onchange = e => { Settings.quality = +e.target.value; persistSettings(); applyQuality(); $('setQuality').value = e.target.value; };
+  $('pauseQuality').onchange = e => { Settings.quality = normalizeQuality(e.target.value); persistSettings(); applyQuality(); $('setQuality').value = String(Settings.quality); };
+  $('pauseBloom').onchange = e => { Settings.bloom = e.target.checked; persistSettings(); $('setBloom').checked = e.target.checked; };
+  $('pauseAO').onchange = e => { Settings.ao = e.target.checked; persistSettings(); $('setAO').checked = e.target.checked; };
   $('pauseVol').oninput = e => { Settings.volume = +e.target.value / 100; persistSettings(); if (AudioSys.master) AudioSys.master.gain.value = Settings.volume; };
   $('pauseHour').oninput = e => { G.hour = +e.target.value; const H = Math.floor(G.hour), M = Math.floor((G.hour - H) * 60); $('pauseHourLbl').textContent = `${String(H).padStart(2, '0')}:${String(M).padStart(2, '0')}`; };
   $('pauseWeather').onchange = e => { G.weather = e.target.value; G.weatherTimer = 180; };
@@ -1476,7 +1500,7 @@ function loop() {
 
   if (G.paused || G.menuOpen || G.modalOpen) {
     if (G.menuOpen && playerState) camYaw += dt * 0.045;
-    updateWorld(G.menuOpen ? dt : 0); updateCamera(dt); renderer.render(scene, camera); return;
+    updateWorld(G.menuOpen ? dt : 0); updateCamera(dt); renderFrame(); return;
   }
 
   // Fixed timestep physics accumulator (max 4 substeps to avoid spiral-of-death)
@@ -1493,13 +1517,47 @@ function loop() {
     if (!p.taken) { p.mesh.rotation.y += dt * 2.2; const gp = toThree(p.x, p.z); p.mesh.position.set(gp.x, groundYAt(p.x, p.z) + 1.05 + Math.sin(simTime * 2.2 + p.phase) * 0.2, gp.z); }
   }
   updateHUD(dt);
-  renderer.render(scene, camera);
+  renderFrame();
 }
+
+function renderFrame() {
+  const preset = qualityPreset(Settings.quality);
+  const fx = effectivePostFx(preset, Settings);
+  renderer.info.reset();
+  if (postfx && postfx.isReady() && (fx.bloom || fx.ao)) postfx.render(scene, camera, fx);
+  else { renderer.setRenderTarget(null); renderer.render(scene, camera); }
+}
+
+// Render benchmark: forces GPU completion with a 1px readback so the timing is real.
+window.__BLOODWORLD_BENCH__ = (frames = 20) => {
+  const gl = renderer.getContext();
+  const px = new Uint8Array(4);
+  for (let i = 0; i < 3; i++) { renderFrame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+  const t0 = performance.now();
+  for (let i = 0; i < frames; i++) { renderFrame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+  const ms = (performance.now() - t0) / frames;
+  return {
+    frames, avgFrameMs: +ms.toFixed(2), estFps: +(1000 / ms).toFixed(1),
+    drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+    pixelRatio: renderer.getPixelRatio(),
+    quality: qualityPreset(Settings.quality).label,
+    postFx: postfx ? postfx.info() : null,
+    canvas: [gl.drawingBufferWidth, gl.drawingBufferHeight],
+  };
+};
 
 window.__BLOODWORLD_STATE__ = () => ({
   physicsEngine: phys ? 'rapier-0.14.0' : 'fallback',
   fps: Math.round(fpsDisplay),
+  quality: Settings.quality, qualityLabel: qualityPreset(Settings.quality).label,
+  postFx: postfx ? postfx.info() : null,
+  drawCalls: renderer ? renderer.info.render.calls : 0,
+  triangles: renderer ? renderer.info.render.triangles : 0,
   grassCount: vegSys?.grassCount || 0,
+  grassChunks: vegSys?.grassChunks || 0,
+  grassVisible: vegSys?.grassVisible || 0,
+  mergeStats,
+  treeChunks: vegSys?.treeChunks || 0,
   propsCount: physicsProps.length,
   doorsCount: citySys?.doors.length || 0,
   hour: G.hour, weather: G.weather, wetness: G.wetness, money: G.money,
@@ -1533,6 +1591,20 @@ window.__BLOODWORLD_STATE__ = () => ({
     physicsProps = phys.spawnDynamicProps(scene, anchor, groundYAtThree);
   }
   spawnNPCs(); spawnVehiclesAndPickups(); buildTraffic(); buildMarkersAndAmbient();
+
+  // Phase B: merge static opaque geometry into one mesh per material to cut draw calls.
+  const dynamicRoots = new Set([playerObj, objectiveBeacon, objectiveRing, waypointBeacon, waypointRing, rainPts, firefliesPts]);
+  for (const n of npcs) dynamicRoots.add(n.mesh);
+  for (const w of wildlife) dynamicRoots.add(w.mesh);
+  for (const v of vehicles) dynamicRoots.add(v.mesh);
+  for (const c of trafficCars) dynamicRoots.add(c.mesh);
+  for (const p of pickups) dynamicRoots.add(p.mesh);
+  for (const b of birdGroup) dynamicRoots.add(b.g);
+  for (const d of citySys.doors) dynamicRoots.add(d.pivot);
+  for (const pr of physicsProps) dynamicRoots.add(pr.mesh);
+  try { mergeStats = mergeStaticMeshes(THREE, scene, dynamicRoots); }
+  catch (e) { console.warn('Static merge skipped:', e); mergeStats = { error: String(e) }; }
+
   G.hour = Settings.startHour;
   $('loading').classList.add('hidden'); $('mainMenu').classList.remove('hidden');
   wireMenus(); updateMissionHUD();

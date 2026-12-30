@@ -32,3 +32,19 @@ authored map reuses identical numbers.
 
 Status: **no FPS numbers exist yet** — they require the first UE compile/run on this
 machine. This document is the budget + measurement plan, not measured results.
+
+## Prototype (Three.js) measurements — Phase B, 2026-12-30
+
+Queue: local preview Chromium, 1600×900 viewport, devicePixelRatio 1.25, city spawn, High preset unless stated.
+Measured with `window.__BLOODWORLD_BENCH__(frames)` (includes a 1 px `readPixels` to force GPU completion).
+
+| Preset | Drawing buffer | Draw calls (all passes) | Avg frame time | Est. FPS | Visible grass |
+|---|---|---|---|---|---|
+| Low | 1400×787 | 1038 | 32.9 ms | 30 | 815 |
+| Medium | 1700×956 | ~1117 | 47.1 ms | 21 | 2106 |
+| High | 2000×1125 | 1129 | 67.5 ms | 15 | 4988 |
+| Ultra | 2500×1406 | 1137 | 60–80 ms | 12–17 | 5368 |
+
+- GPU reported by WebGL: **ANGLE (Intel UHD Graphics, D3D11)** — the preview browser does not use the RTX 4050, so these are not target-GPU numbers. On the integrated GPU the frame time scales with pixel count (fill-rate bound), so Medium is the safer default there; High is the default for the RTX 4050.
+- Draw calls at High fell from 1644 to 1129 after merging 712 static meshes into 27 and chunking grass (420 chunks, distance-culled).
+- Remaining draw calls are mostly animated characters (NPCs, wildlife, player), vehicles, instanced vegetation chunks and shadow-pass repeats.

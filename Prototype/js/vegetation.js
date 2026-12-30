@@ -1,7 +1,17 @@
 // BLOODWORLD — Realistic vegetation: branched broadleaf oak/maple trees & pine conifers with
-// alpha-cutout leaf/needle branch cards (ZERO green spheres!), wind-swaying dense instanced grass,
+// alpha-cutout leaf/needle branch cards (ZERO green spheres!), wind-swaying instanced grass,
 // shrubs, fallen branches & boulders.
+//
+// Phase B performance work:
+//  - Hero plaza trees are merged into 2 draw calls each (1 bark mesh + 1 leaf mesh) while keeping
+//    their individual shapes (trunk, roots, 5 branches, 6 leaf sprays, seeded per tree).
+//  - Forest trees are split into spatial chunks. Each chunk is an InstancedMesh with its own
+//    bounding sphere (frustum culled) and distance LOD: leaves/branches hide far away, then
+//    the whole chunk hides beyond the far distance.
+//  - Grass is split into 80 m spatial chunks with frustum culling and distance culling. The
+//    grass shader shrinks tufts smoothly to zero before a chunk is hidden, so there is no pop.
 import * as THREE from 'three';
+import { qualityPreset } from './quality.js';
 
 function mulberry(seed) {
   let a = seed >>> 0;
@@ -19,7 +29,9 @@ function hash2(ix, iz, seed) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-// Helper to inject wind-sway animation into MeshStandardMaterial while preserving PBR shadows/fog
+// Inject wind-sway animation into MeshStandardMaterial while preserving PBR shadows/fog.
+// When fadeDist > 0, instances shrink smoothly to zero between 0.65*fadeDist and fadeDist
+// (distance from cameraPosition) using the shared uGrassFade uniform.
 function applyWindSway(mat, uniforms, amplitude = 0.24, heightMask = 1.0, fadeDist = 0) {
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -28,6 +40,7 @@ function applyWindSway(mat, uniforms, amplitude = 0.24, heightMask = 1.0, fadeDi
         #include <common>
         uniform float uWindTime;
         uniform float uWindStrength;
+        ${fadeDist > 0 ? 'uniform float uGrassFade;' : ''}
       `)
       .replace('#include <begin_vertex>', `
         #include <begin_vertex>
@@ -43,11 +56,13 @@ function applyWindSway(mat, uniforms, amplitude = 0.24, heightMask = 1.0, fadeDi
         transformed.z += gust * 0.55;
         ${fadeDist > 0 ? `
           float dCam = length(cameraPosition.xz - wPos.xz);
-          float shrink = 1.0 - smoothstep(${(fadeDist * 0.65).toFixed(1)}, ${fadeDist.toFixed(1)}, dCam);
+          float fadeOut = max(uGrassFade, 1.0);
+          float shrink = 1.0 - smoothstep(fadeOut * 0.65, fadeOut, dCam);
           transformed *= shrink;
         ` : ''}
       `);
   };
+  mat.customProgramCacheKey = () => `wind_${amplitude}_${heightMask}_${fadeDist > 0 ? 'fade' : 'nofade'}`;
 }
 
 // Create a crossed 3-card foliage cluster geometry (never a sphere!)
@@ -88,66 +103,96 @@ function mergeSimpleGeos(geos) {
   out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   out.setIndex(new THREE.BufferAttribute(idx, 1));
+  out.computeBoundingSphere();
   return out;
 }
 
-// Helper to spawn a hero broadleaf tree group (used in the City Plaza & near spawn for close-up inspection!)
-export function makeHeroBroadleafTree(TEX, windUniforms, scale = 1.0, seed = 11) {
-  const rand = mulberry(seed);
-  const g = new THREE.Group();
+// Shared hero-tree materials, cached per texture set + wind uniforms (avoids duplicate materials)
+const heroMatCache = new WeakMap();
+function heroMaterials(TEX, windUniforms) {
+  let entry = heroMatCache.get(TEX);
+  if (entry && entry.wind === windUniforms) return entry;
   const barkMat = new THREE.MeshStandardMaterial({ map: TEX.bark.map, normalMap: TEX.bark.normalMap, roughness: 0.96 });
   const leafMat = new THREE.MeshStandardMaterial({
     map: TEX.broadleafSpray, alphaTest: 0.42, side: THREE.DoubleSide,
     roughness: 0.85, metalness: 0, color: 0xdeebd0,
   });
   applyWindSway(leafMat, windUniforms, 0.22, 1.4, 0);
+  entry = { wind: windUniforms, barkMat, leafMat };
+  heroMatCache.set(TEX, entry);
+  return entry;
+}
 
-  // Flared root buttresses + curved tapered main trunk
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.44, 4.4, 9), barkMat);
-  trunk.position.y = 2.1; trunk.castShadow = trunk.receiveShadow = true; g.add(trunk);
+// Spawn a hero broadleaf tree (City Plaza & near spawn). Shape varies by seed; all parts are
+// merged into 2 meshes (bark + leaves) so each tree costs 2 draw calls instead of ~11.
+export function makeHeroBroadleafTree(TEX, windUniforms, scale = 1.0, seed = 11) {
+  const rand = mulberry(seed);
+  const { barkMat, leafMat } = heroMaterials(TEX, windUniforms);
+  const g = new THREE.Group();
+  const barkGeos = [], leafGeos = [];
+  const dummy = new THREE.Object3D();
+  const ONE = new THREE.Vector3(1, 1, 1);
+  const addPart = (list, geo, pos, euler, scl) => {
+    dummy.position.set(pos[0], pos[1], pos[2]);
+    dummy.rotation.set(euler[0], euler[1], euler[2]);
+    dummy.scale.set(scl, scl, scl);
+    dummy.updateMatrix();
+    geo.applyMatrix4(dummy.matrix);
+    list.push(geo);
+  };
+
+  // Flared root buttresses + tapered main trunk
+  addPart(barkGeos, new THREE.CylinderGeometry(0.18, 0.44, 4.4, 9), [0, 2.1, 0], [0, 0, 0], 1);
   for (let r = 0; r < 4; r++) {
     const a = (r / 4) * Math.PI * 2 + rand() * 0.4;
-    const root = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.2, 1.4, 6), barkMat);
-    root.position.set(Math.cos(a) * 0.36, 0.25, Math.sin(a) * 0.36);
-    root.rotation.z = -Math.cos(a) * 0.72; root.rotation.x = Math.sin(a) * 0.72;
-    root.castShadow = true; g.add(root);
+    const root = new THREE.CylinderGeometry(0.08, 0.2, 1.4, 6);
+    addPart(barkGeos, root, [Math.cos(a) * 0.36, 0.25, Math.sin(a) * 0.36], [Math.sin(a) * 0.72, 0, -Math.cos(a) * 0.72], 1);
   }
 
-  // Primary & secondary diverging branches + crossed alpha leaf sprays at every branch tip!
-  const sprayGeo = makeLeafClusterGeo(3.2);
+  // Primary diverging branches + crossed alpha leaf sprays at every branch tip
+  const q = new THREE.Quaternion();
+  const v = new THREE.Vector3();
   const bCount = 5;
   for (let bi = 0; bi < bCount; bi++) {
     const ba = (bi / bCount) * Math.PI * 2 + (rand() - 0.5) * 0.45;
     const tilt = 0.52 + rand() * 0.32;
     const bLen = 2.6 + rand() * 1.1;
-    const brPivot = new THREE.Group();
-    brPivot.position.set(0, 3.2 + rand() * 0.8, 0);
-    brPivot.rotation.set(Math.sin(ba) * tilt, ba, -Math.cos(ba) * tilt);
-    const br = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.14, bLen, 6), barkMat);
-    br.position.y = bLen * 0.5; br.castShadow = true; brPivot.add(br);
+    const baseY = 3.2 + rand() * 0.8;
+    const eul = [Math.sin(ba) * tilt, ba, -Math.cos(ba) * tilt];
+    const br = new THREE.CylinderGeometry(0.06, 0.14, bLen, 6);
+    br.translate(0, bLen * 0.5, 0);
+    addPart(barkGeos, br, [0, baseY, 0], eul, 1);
 
-    // Leaf spray cluster at branch tip
-    const leaf = new THREE.Mesh(sprayGeo, leafMat);
-    leaf.position.y = bLen * 0.92;
-    leaf.rotation.set((rand() - 0.5) * 0.5, rand() * Math.PI, (rand() - 0.5) * 0.5);
-    leaf.scale.setScalar(0.85 + rand() * 0.35);
-    leaf.castShadow = leaf.receiveShadow = true;
-    brPivot.add(leaf);
-    g.add(brPivot);
+    q.setFromEuler(new THREE.Euler(eul[0], eul[1], eul[2]));
+    v.set(0, bLen * 0.92, 0).applyQuaternion(q);
+    const leaf = makeLeafClusterGeo(3.2);
+    addPart(leafGeos, leaf, [v.x, baseY + v.y, v.z], [(rand() - 0.5) * 0.5, rand() * Math.PI, (rand() - 0.5) * 0.5], 0.85 + rand() * 0.35);
   }
   // Crown apex leaf spray
-  const topLeaf = new THREE.Mesh(sprayGeo, leafMat);
-  topLeaf.position.set(0, 6.2, 0); topLeaf.scale.setScalar(1.15);
-  topLeaf.castShadow = topLeaf.receiveShadow = true; g.add(topLeaf);
+  addPart(leafGeos, makeLeafClusterGeo(3.2), [0, 6.2, 0], [0, 0, 0], 1.15);
 
+  const barkMesh = new THREE.Mesh(mergeSimpleGeos(barkGeos), barkMat);
+  barkMesh.castShadow = barkMesh.receiveShadow = true;
+  const leafMesh = new THREE.Mesh(mergeSimpleGeos(leafGeos), leafMat);
+  leafMesh.castShadow = leafMesh.receiveShadow = true;
+  g.add(barkMesh, leafMesh);
   g.scale.setScalar(scale);
+  g.userData = { heroTree: true, drawCalls: 2 };
   return g;
 }
 
-export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, distToPolyline, toThree, quality = 2 }) {
+export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, distToPolyline, toThree, quality = 2, preset = null }) {
+  preset = preset || qualityPreset(quality);
   const rand = mulberry(W.seed ^ 0x7EE5);
-  const windUniforms = { uWindTime: { value: 0 }, uWindStrength: { value: 1.0 } };
+  const windUniforms = { uWindTime: { value: 0 }, uWindStrength: { value: 1.0 }, uGrassFade: { value: preset.grassFadeDist } };
   const treeColliders = []; // {x, z, r} for Rapier static cylinders!
+  const lod = {
+    grassFade: preset.grassFadeDist,
+    grassDensity: preset.grassDensity ?? 1,
+    treeLeafLod: preset.treeLeafLod,
+    treeFarLod: preset.treeFarLod,
+  };
+  let visibleGrass = 0;
 
   const barkMat = new THREE.MeshStandardMaterial({ map: TEX.bark.map, normalMap: TEX.bark.normalMap, roughness: 0.96 });
   const broadleafMat = new THREE.MeshStandardMaterial({
@@ -169,106 +214,156 @@ export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, dis
 
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p3 = new THREE.Vector3(), col = new THREE.Color();
 
-  // ---- 1) Conifers / Pines: bark trunk + radial alpha-cutout drooping pine bough cards (ZERO smooth cones!) ----
+  // ---- Spatial chunk helpers ----
+  const TREE_CHUNK_M = 140;
+  const treeChunks = []; // { cx, cz, radius, body: [mesh], detail: [mesh], far, leafHidden }
+  const chunkKey = (x, z, size) => `${Math.floor(x / size)}_${Math.floor(z / size)}`;
+
+  function makeChunkRecord(threeCenter, radius, body, detail) {
+    const rec = { cx: threeCenter.x, cz: threeCenter.z, radius, body, detail, far: false, leafHidden: false };
+    treeChunks.push(rec);
+    return rec;
+  }
+  function cellCenterRadius(points) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of points) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]); }
+    const c = toThree((minX + maxX) / 2, (minZ + maxZ) / 2);
+    c.y = 0;
+    return { c, r: Math.hypot((maxX - minX) / 2, (maxZ - minZ) / 2) };
+  }
+
+  // ---- 1) Conifers / Pines: chunked instanced bark trunks + radial alpha-cutout drooping bough cards ----
   if (conifers.length) {
     const cTrunkGeo = new THREE.CylinderGeometry(0.11, 0.36, 9.2, 8);
     cTrunkGeo.translate(0, 4.6, 0);
-    const cTrunkIM = new THREE.InstancedMesh(cTrunkGeo, barkMat, conifers.length);
 
-    // Build 1 radial bough-tier card ring (4 drooping cards crossing outward)
     const boughCards = [];
     for (let k = 0; k < 4; k++) {
       const a = (k / 4) * Math.PI * 2;
-      const g = new THREE.PlaneGeometry(3.8, 3.6, 1, 1);
-      g.translate(0, 1.4, 0);
-      g.rotateX(1.08); // droop outward gracefully
-      g.rotateY(a);
-      boughCards.push(g);
+      const bg = new THREE.PlaneGeometry(3.8, 3.6, 1, 1);
+      bg.translate(0, 1.4, 0);
+      bg.rotateX(1.08); // droop outward gracefully
+      bg.rotateY(a);
+      boughCards.push(bg);
     }
     const boughTierGeo = mergeSimpleGeos(boughCards);
     const tierHeights = [3.6, 5.4, 7.0, 8.4, 9.5];
     const tierScales = [1.28, 1.08, 0.88, 0.68, 0.46];
-    const tierIM = new THREE.InstancedMesh(boughTierGeo, pineBoughMat, conifers.length * tierHeights.length);
     const pineColors = [0xdbe8d5, 0xc3d8bc, 0xe8eed4, 0xb8ccb2];
 
-    let ti = 0;
-    conifers.forEach((t, i) => {
-      const gy = groundYAt(t.posM[0], t.posM[1]);
-      const sc = t.scale * (0.92 + rand() * 0.46);
-      const tp = toThree(t.posM[0], t.posM[1]);
-      const rotY = rand() * Math.PI * 2;
-      e.set((rand() - 0.5) * 0.04, rotY, (rand() - 0.5) * 0.04); q.setFromEuler(e);
-      p3.set(tp.x, gy - 0.25, tp.z); s.set(sc, sc, sc); m4.compose(p3, q, s);
-      cTrunkIM.setMatrixAt(i, m4);
-      treeColliders.push({ x: tp.x, z: tp.z, r: 0.36 * sc, y: gy, h: 9.0 * sc });
+    const chunks = new Map();
+    for (const t of conifers) {
+      const k = chunkKey(t.posM[0], t.posM[1], TREE_CHUNK_M);
+      if (!chunks.has(k)) chunks.set(k, []);
+      chunks.get(k).push(t);
+    }
 
-      const baseHex = pineColors[Math.floor(rand() * pineColors.length)];
-      tierHeights.forEach((hy, li) => {
-        p3.set(tp.x, gy - 0.25 + hy * sc, tp.z);
-        e.set(0, rotY + li * 0.78, 0); q.setFromEuler(e);
-        const ts = tierScales[li] * sc;
-        s.set(ts, ts, ts); m4.compose(p3, q, s);
-        tierIM.setMatrixAt(ti, m4);
-        col.setHex(baseHex).offsetHSL(0, 0, li * 0.025 + (rand() - 0.5) * 0.04);
-        tierIM.setColorAt(ti, col);
-        ti++;
+    for (const list of chunks.values()) {
+      const n = list.length;
+      const cTrunkIM = new THREE.InstancedMesh(cTrunkGeo, barkMat, n);
+      const tierIM = new THREE.InstancedMesh(boughTierGeo, pineBoughMat, n * tierHeights.length);
+      let ti = 0;
+      list.forEach((t, i) => {
+        const gy = groundYAt(t.posM[0], t.posM[1]);
+        const sc = t.scale * (0.92 + rand() * 0.46);
+        const tp = toThree(t.posM[0], t.posM[1]);
+        const rotY = rand() * Math.PI * 2;
+        e.set((rand() - 0.5) * 0.04, rotY, (rand() - 0.5) * 0.04); q.setFromEuler(e);
+        p3.set(tp.x, gy - 0.25, tp.z); s.set(sc, sc, sc); m4.compose(p3, q, s);
+        cTrunkIM.setMatrixAt(i, m4);
+        treeColliders.push({ x: tp.x, z: tp.z, r: 0.36 * sc, y: gy, h: 9.0 * sc });
+
+        const baseHex = pineColors[Math.floor(rand() * pineColors.length)];
+        tierHeights.forEach((hy, li) => {
+          p3.set(tp.x, gy - 0.25 + hy * sc, tp.z);
+          e.set(0, rotY + li * 0.78, 0); q.setFromEuler(e);
+          const ts = tierScales[li] * sc;
+          s.set(ts, ts, ts); m4.compose(p3, q, s);
+          tierIM.setMatrixAt(ti, m4);
+          col.setHex(baseHex).offsetHSL(0, 0, li * 0.025 + (rand() - 0.5) * 0.04);
+          tierIM.setColorAt(ti, col);
+          ti++;
+        });
       });
-    });
-    cTrunkIM.castShadow = cTrunkIM.receiveShadow = true; scene.add(cTrunkIM);
-    tierIM.castShadow = tierIM.receiveShadow = true; tierIM.instanceColor.needsUpdate = true; scene.add(tierIM);
+      cTrunkIM.castShadow = cTrunkIM.receiveShadow = true;
+      tierIM.castShadow = tierIM.receiveShadow = true;
+      tierIM.instanceColor.needsUpdate = true;
+      cTrunkIM.computeBoundingSphere();
+      tierIM.computeBoundingSphere();
+      cTrunkIM.frustumCulled = tierIM.frustumCulled = true;
+      scene.add(cTrunkIM, tierIM);
+      const { c, r } = cellCenterRadius(list.map(t => t.posM));
+      makeChunkRecord(c, r, [cTrunkIM], [tierIM]);
+    }
   }
 
-  // ---- 2) Broadleaf Oak / Maple Trees: trunk + 4 primary branches + 6 crossed leaf spray cards! ----
+  // ---- 2) Broadleaf Oak / Maple Trees: chunked instanced trunk + 4 branches + 6 leaf spray cards ----
   if (broadleafs.length) {
     const bTrunkGeo = new THREE.CylinderGeometry(0.18, 0.42, 4.9, 8);
     bTrunkGeo.translate(0, 2.45, 0);
-    const bTrunkIM = new THREE.InstancedMesh(bTrunkGeo, barkMat, broadleafs.length);
-
     const brGeo = new THREE.CylinderGeometry(0.06, 0.15, 2.9, 6);
     brGeo.translate(0, 1.45, 0);
-    const brIM = new THREE.InstancedMesh(brGeo, barkMat, broadleafs.length * 4);
-
     const leafClusterGeo = makeLeafClusterGeo(3.6);
-    const leafIM = new THREE.InstancedMesh(leafClusterGeo, broadleafMat, broadleafs.length * 6);
     const leafTints = [0xdbe8c8, 0xc8e0b2, 0xe8e2b2, 0xc2d8aa, 0xf0d6a4];
+    const leafOffsets = [
+      [0, 6.4, 0, 1.25], [1.9, 5.2, 0.8, 0.95], [-1.8, 5.3, 0.9, 0.92],
+      [0.4, 5.1, -1.9, 0.98], [-1.1, 5.8, -1.2, 0.85], [0.8, 7.2, 0.2, 0.82],
+    ];
 
-    let bri = 0, li = 0;
-    broadleafs.forEach((t, i) => {
-      const gy = groundYAt(t.posM[0], t.posM[1]);
-      const sc = t.scale * (0.9 + rand() * 0.48);
-      const tp = toThree(t.posM[0], t.posM[1]);
-      const rotY = rand() * Math.PI * 2;
-      e.set((rand() - 0.5) * 0.05, rotY, (rand() - 0.5) * 0.05); q.setFromEuler(e);
-      p3.set(tp.x, gy - 0.25, tp.z); s.set(sc, sc, sc); m4.compose(p3, q, s);
-      bTrunkIM.setMatrixAt(i, m4);
-      treeColliders.push({ x: tp.x, z: tp.z, r: 0.42 * sc, y: gy, h: 5.0 * sc });
+    const chunks = new Map();
+    for (const t of broadleafs) {
+      const k = chunkKey(t.posM[0], t.posM[1], TREE_CHUNK_M);
+      if (!chunks.has(k)) chunks.set(k, []);
+      chunks.get(k).push(t);
+    }
 
-      const baseHex = leafTints[Math.floor(rand() * leafTints.length)];
-      for (let k = 0; k < 4; k++) {
-        const ba = rotY + (k / 4) * Math.PI * 2 + rand() * 0.45;
-        const tilt = 0.56 + rand() * 0.3;
-        e.set(Math.sin(ba) * tilt, ba, -Math.cos(ba) * tilt); q.setFromEuler(e);
-        p3.set(tp.x, gy + 3.2 * sc, tp.z); s.set(sc, sc, sc); m4.compose(p3, q, s);
-        brIM.setMatrixAt(bri++, m4);
-      }
-      const offsets = [
-        [0, 6.4, 0, 1.25], [1.9, 5.2, 0.8, 0.95], [-1.8, 5.3, 0.9, 0.92],
-        [0.4, 5.1, -1.9, 0.98], [-1.1, 5.8, -1.2, 0.85], [0.8, 7.2, 0.2, 0.82],
-      ];
-      for (const [ox, oy, oz, os] of offsets) {
-        const c = Math.cos(rotY), sn = Math.sin(rotY);
-        e.set((rand() - 0.5) * 0.4, rand() * Math.PI * 2, (rand() - 0.5) * 0.4); q.setFromEuler(e);
-        p3.set(tp.x + (ox * c - oz * sn) * sc, gy + oy * sc, tp.z + (ox * sn + oz * c) * sc);
-        s.set(sc * os, sc * os, sc * os); m4.compose(p3, q, s);
-        leafIM.setMatrixAt(li, m4);
-        col.setHex(baseHex).offsetHSL((rand() - 0.5) * 0.03, 0, (rand() - 0.5) * 0.09);
-        leafIM.setColorAt(li, col);
-        li++;
-      }
-    });
-    bTrunkIM.castShadow = bTrunkIM.receiveShadow = true; scene.add(bTrunkIM);
-    brIM.castShadow = true; scene.add(brIM);
-    leafIM.castShadow = leafIM.receiveShadow = true; leafIM.instanceColor.needsUpdate = true; scene.add(leafIM);
+    for (const list of chunks.values()) {
+      const n = list.length;
+      const bTrunkIM = new THREE.InstancedMesh(bTrunkGeo, barkMat, n);
+      const brIM = new THREE.InstancedMesh(brGeo, barkMat, n * 4);
+      const leafIM = new THREE.InstancedMesh(leafClusterGeo, broadleafMat, n * leafOffsets.length);
+      let bri = 0, li = 0;
+      list.forEach((t, i) => {
+        const gy = groundYAt(t.posM[0], t.posM[1]);
+        const sc = t.scale * (0.9 + rand() * 0.48);
+        const tp = toThree(t.posM[0], t.posM[1]);
+        const rotY = rand() * Math.PI * 2;
+        e.set((rand() - 0.5) * 0.05, rotY, (rand() - 0.5) * 0.05); q.setFromEuler(e);
+        p3.set(tp.x, gy - 0.25, tp.z); s.set(sc, sc, sc); m4.compose(p3, q, s);
+        bTrunkIM.setMatrixAt(i, m4);
+        treeColliders.push({ x: tp.x, z: tp.z, r: 0.42 * sc, y: gy, h: 5.0 * sc });
+
+        const baseHex = leafTints[Math.floor(rand() * leafTints.length)];
+        for (let k = 0; k < 4; k++) {
+          const ba = rotY + (k / 4) * Math.PI * 2 + rand() * 0.45;
+          const tilt = 0.56 + rand() * 0.3;
+          e.set(Math.sin(ba) * tilt, ba, -Math.cos(ba) * tilt); q.setFromEuler(e);
+          p3.set(tp.x, gy + 3.2 * sc, tp.z); s.set(sc, sc, sc); m4.compose(p3, q, s);
+          brIM.setMatrixAt(bri++, m4);
+        }
+        for (const [ox, oy, oz, os] of leafOffsets) {
+          const c = Math.cos(rotY), sn = Math.sin(rotY);
+          e.set((rand() - 0.5) * 0.4, rand() * Math.PI * 2, (rand() - 0.5) * 0.4); q.setFromEuler(e);
+          p3.set(tp.x + (ox * c - oz * sn) * sc, gy + oy * sc, tp.z + (ox * sn + oz * c) * sc);
+          s.set(sc * os, sc * os, sc * os); m4.compose(p3, q, s);
+          leafIM.setMatrixAt(li, m4);
+          col.setHex(baseHex).offsetHSL((rand() - 0.5) * 0.03, 0, (rand() - 0.5) * 0.09);
+          leafIM.setColorAt(li, col);
+          li++;
+        }
+      });
+      bTrunkIM.castShadow = bTrunkIM.receiveShadow = true;
+      brIM.castShadow = true;
+      leafIM.castShadow = leafIM.receiveShadow = true;
+      leafIM.instanceColor.needsUpdate = true;
+      bTrunkIM.computeBoundingSphere();
+      brIM.computeBoundingSphere();
+      leafIM.computeBoundingSphere();
+      bTrunkIM.frustumCulled = brIM.frustumCulled = leafIM.frustumCulled = true;
+      scene.add(bTrunkIM, brIM, leafIM);
+      const { c, r } = cellCenterRadius(list.map(t => t.posM));
+      makeChunkRecord(c, r, [bTrunkIM], [brIM, leafIM]);
+    }
   }
 
   // ---- 3) Shrubs / Bushes using crossed alpha leaf cards (no spheres!) ----
@@ -283,7 +378,9 @@ export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, dis
       col.setHex(0xc2d8a8).offsetHSL((rand() - 0.5) * 0.05, 0, (rand() - 0.5) * 0.1);
       bushIM.setColorAt(i, col);
     });
-    bushIM.castShadow = bushIM.receiveShadow = true; bushIM.instanceColor.needsUpdate = true; scene.add(bushIM);
+    bushIM.castShadow = bushIM.receiveShadow = true; bushIM.instanceColor.needsUpdate = true;
+    bushIM.computeBoundingSphere(); bushIM.frustumCulled = true;
+    scene.add(bushIM);
   }
 
   // ---- 4) Fallen forest branches & natural boulders (with rock colliders!) ----
@@ -317,7 +414,9 @@ export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, dis
       rockIM.setColorAt(i, col);
       if (r.sc > 1.0) rockColliders.push({ x: tp.x, y: r.y + r.sc * 0.25, z: tp.z, r: r.sc * 0.85 });
     });
-    rockIM.castShadow = rockIM.receiveShadow = true; rockIM.instanceColor.needsUpdate = true; scene.add(rockIM);
+    rockIM.castShadow = rockIM.receiveShadow = true; rockIM.instanceColor.needsUpdate = true;
+    rockIM.computeBoundingSphere(); rockIM.frustumCulled = true;
+    scene.add(rockIM);
   }
 
   // Fallen logs in forest
@@ -333,11 +432,13 @@ export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, dis
       p3.set(tp.x, groundYAt(lx, lz) + 0.16, tp.z); s.set(0.8 + rand() * 0.6, 1, 1);
       m4.compose(p3, q, s); logIM.setMatrixAt(i, m4);
     }
-    logIM.castShadow = logIM.receiveShadow = true; scene.add(logIM);
+    logIM.castShadow = logIM.receiveShadow = true;
+    logIM.computeBoundingSphere(); logIM.frustumCulled = true;
+    scene.add(logIM);
   }
 
-  // ---- 5) Dense Wind-Swaying Grass System (quality-scaled up to 24,000 tufts!) ----
-  const grassTarget = quality <= 0 ? 6000 : (quality === 1 ? 10000 : (quality === 2 ? 16000 : 24000));
+  // ---- 5) Dense Wind-Swaying Grass System (quality-scaled, chunked for culling) ----
+  const grassTarget = preset.grassCount;
   const city = W.zones.find(z => z.kind === 'city');
   const lushPts = [], dryPts = [];
 
@@ -376,36 +477,96 @@ export function buildVegetationAndGrass(scene, W, TEX, { groundYAt, biomeAt, dis
   const pB = new THREE.PlaneGeometry(1.15, 0.95); pB.translate(0, 0.44, 0); pB.rotateY(Math.PI / 2);
   const tuftGeo = mergeSimpleGeos([pA, pB]);
 
-  function addGrassBatch(pts, map, baseTint) {
+  const GRASS_CHUNK_M = 160; // ~40 tufts per cell: big enough to keep draw calls low, small enough to cull
+  const grassChunks = []; // { mesh, cx, cz, radius }
+
+  function addGrassBatches(pts, map, baseTint) {
     if (!pts.length) return;
     const mat = new THREE.MeshStandardMaterial({
       map, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.92, metalness: 0,
     });
-    applyWindSway(mat, windUniforms, 0.28, 0.85, 290); // wind wave + smooth distance shrink/cull!
-    const im = new THREE.InstancedMesh(tuftGeo, mat, pts.length);
-    pts.forEach((pt, i) => {
-      const tp = toThree(pt.x, pt.z);
-      e.set(0, rand() * Math.PI * 2, 0); q.setFromEuler(e);
-      p3.set(tp.x, pt.y - 0.05, tp.z); s.set(pt.sc, pt.sc, pt.sc);
-      m4.compose(p3, q, s); im.setMatrixAt(i, m4);
-      col.setHex(baseTint).offsetHSL((rand() - 0.5) * 0.04, 0, (rand() - 0.5) * 0.14);
-      im.setColorAt(i, col);
-    });
-    im.receiveShadow = true; im.instanceColor.needsUpdate = true; im.frustumCulled = false;
-    scene.add(im);
+    applyWindSway(mat, windUniforms, 0.28, 0.85, 200); // wind wave + smooth distance shrink (uGrassFade)
+    const cells = new Map();
+    for (const pt of pts) {
+      const k = chunkKey(pt.x, pt.z, GRASS_CHUNK_M);
+      if (!cells.has(k)) cells.set(k, []);
+      cells.get(k).push(pt);
+    }
+    let chunkIndex = 0;
+    for (const list of cells.values()) {
+      const ci = chunkIndex++;
+      const im = new THREE.InstancedMesh(tuftGeo, mat, list.length);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      list.forEach((pt, i) => {
+        minX = Math.min(minX, pt.x); maxX = Math.max(maxX, pt.x);
+        minZ = Math.min(minZ, pt.z); maxZ = Math.max(maxZ, pt.z);
+        const tp = toThree(pt.x, pt.z);
+        e.set(0, rand() * Math.PI * 2, 0); q.setFromEuler(e);
+        p3.set(tp.x, pt.y - 0.05, tp.z); s.set(pt.sc, pt.sc, pt.sc);
+        m4.compose(p3, q, s); im.setMatrixAt(i, m4);
+        col.setHex(baseTint).offsetHSL((rand() - 0.5) * 0.04, 0, (rand() - 0.5) * 0.14);
+        im.setColorAt(i, col);
+      });
+      im.receiveShadow = true; im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      scene.add(im);
+      const c = toThree((minX + maxX) / 2, (minZ + maxZ) / 2);
+      grassChunks.push({ mesh: im, cx: c.x, cz: c.z, radius: Math.hypot((maxX - minX) / 2, (maxZ - minZ) / 2), count: list.length, index: ci });
+    }
   }
-  addGrassBatch(lushPts, TEX.grassLush, 0xe8f0d8);
-  addGrassBatch(dryPts, TEX.grassDry, 0xf2e8cc);
+  addGrassBatches(lushPts, TEX.grassLush, 0xe8f0d8);
+  addGrassBatches(dryPts, TEX.grassDry, 0xf2e8cc);
+
+  let lastCull = -1, lastCamPos = null;
+  function cullByDistance(camPos, force = false) {
+    if (!camPos) return;
+    if (!force && lastCull >= 0 && windUniforms.uWindTime.value - lastCull < 0.12) return;
+    lastCull = windUniforms.uWindTime.value;
+    const camX = camPos.x, camZ = camPos.z;
+    const grassFade = lod.grassFade;
+    // Lower presets also thin grass chunks (deterministic) in addition to shortening the fade distance,
+    // so switching preset at runtime reduces grass work without rebuilding instanced buffers.
+    const density = lod.grassDensity;
+    visibleGrass = 0;
+    for (const c of grassChunks) {
+      const d = Math.hypot(camX - c.cx, camZ - c.cz) - c.radius;
+      const keepByDensity = density >= 1 || ((c.index % 10) / 10) < density;
+      const vis = keepByDensity && d < grassFade * 0.99;
+      c.mesh.visible = vis;
+      if (vis) visibleGrass += c.count;
+    }
+    for (const c of treeChunks) {
+      const d = Math.hypot(camX - c.cx, camZ - c.cz) - c.radius;
+      const far = d > lod.treeFarLod;
+      const leafHidden = far || d > lod.treeLeafLod;
+      if (far !== c.far) { c.far = far; for (const m of c.body) m.visible = !far; }
+      if (leafHidden !== c.leafHidden) { c.leafHidden = leafHidden; for (const m of c.detail) m.visible = !leafHidden; }
+    }
+  }
 
   return {
     windUniforms,
     treeColliders,
     rockColliders,
     grassCount: lushPts.length + dryPts.length,
-    update(time, weather) {
+    grassChunks: grassChunks.length,
+    get grassVisible() { return visibleGrass; },
+    treeChunks: treeChunks.length,
+    // Runtime quality change: adjust draw distances and grass fade without rebuilding the scene.
+    setPreset(p) {
+      lod.grassFade = p.grassFadeDist;
+      lod.grassDensity = p.grassDensity ?? 1;
+      lod.treeLeafLod = p.treeLeafLod;
+      lod.treeFarLod = p.treeFarLod;
+      windUniforms.uGrassFade.value = p.grassFadeDist;
+      cullByDistance(lastCamPos, true);
+    },
+    update(time, weather, cameraPos) {
       windUniforms.uWindTime.value = time;
       const target = weather === 'Storm' ? 2.4 : (weather === 'Rain' ? 1.55 : (weather === 'Cloudy' ? 1.15 : 0.85));
       windUniforms.uWindStrength.value += (target - windUniforms.uWindStrength.value) * 0.05;
+      if (cameraPos) { lastCamPos = cameraPos; cullByDistance(cameraPos); }
     },
   };
 }

@@ -159,6 +159,11 @@ export function buildTerrainAndRoads(scene, W, TEX, { groundYAt, biomeAt, distTo
         vec3 colGrass = mix(texture2D(uGrass, uvA).rgb, texture2D(uGrass, uvB).rgb, 0.42);
         vec3 colDry = mix(texture2D(uDryGrass, uvA * 0.9).rgb, texture2D(uDryGrass, uvB).rgb, 0.40);
         vec3 colDirt = mix(texture2D(uDirt, uvA * 0.85).rgb, texture2D(uDirt, uvB * 1.1).rgb, 0.36);
+        // Phase B: high-frequency micro-detail breaks up visible texture tiling at close range
+        vec3 microG = texture2D(uGrass, vWorldP.xz * 0.29 + vec2(0.37, 0.11)).rgb;
+        colGrass = mix(colGrass, colGrass * (microG * 1.55 + 0.22), 0.34);
+        vec3 microD = texture2D(uDirt, vWorldP.xz * 0.34 + vec2(0.19, 0.43)).rgb;
+        colDirt = mix(colDirt, colDirt * (microD * 1.5 + 0.25), 0.30);
         vec3 colRock = mix(texture2D(uRock, uvA * 0.55).rgb, texture2D(uRock, uvB * 0.8).rgb, 0.44);
         vec3 colUrban = texture2D(uConcrete, vWorldP.xz * 0.08).rgb * vec3(0.88, 0.86, 0.82);
 
@@ -174,6 +179,12 @@ export function buildTerrainAndRoads(scene, W, TEX, { groundYAt, biomeAt, distTo
         // Deepen linear-space albedo so sunlit meadows, dry grass & soil look rich and grounded (PUBG-style natural palette!)
         vec3 splatCol = (colGrass * wGrass + colDry * wDry + colDirt * wDirt + colRock * wRock + colUrban * wUrban) / wSum;
         splatCol = pow(max(splatCol, vec3(0.001)), vec3(1.22)) * vec3(0.92, 0.90, 0.84);
+        // Large-scale organic color variation so wide meadows and hills never look uniformly flat
+        float macroA = 0.5 + 0.5 * sin(vWorldP.x * 0.0043 + sin(vWorldP.z * 0.0031) * 2.4) * cos(vWorldP.z * 0.0047 + 1.3);
+        float macroB = 0.5 + 0.5 * sin((vWorldP.x + vWorldP.z) * 0.0117 + 0.7);
+        splatCol *= mix(0.88, 1.09, macroA);
+        splatCol.g *= mix(0.95, 1.04, macroB);
+        splatCol.b *= mix(0.93, 1.03, macroB);
 
         // Wet shoreline / rain darkening
         float riverWet = 1.0 - smoothstep(${(WATER_Y - 0.1).toFixed(2)}, ${(WATER_Y + 0.9).toFixed(2)}, vWorldP.y);

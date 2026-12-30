@@ -17,6 +17,7 @@ export function createSkyAndLighting(scene, renderer) {
   sunLight.shadow.camera.near = 15; sunLight.shadow.camera.far = 750;
   sunLight.shadow.bias = -0.0004;
   sunLight.shadow.normalBias = 0.04;
+  sunLight.shadow.radius = 2.2;
   scene.add(sunLight); scene.add(sunLight.target);
 
   // Cool sky-bounce fill light so shadowed facades, tree interiors and characters stay legible
@@ -169,14 +170,14 @@ export function createSkyAndLighting(scene, renderer) {
     sunLight.target.position.set(sx, focusPos.y, sz);
     sunLight.target.updateMatrixWorld();
 
-    sunLight.intensity = (2.75 * dayFactor) * weatherDim + thunderFlash * 4.5;
+    sunLight.intensity = (2.68 * dayFactor) * weatherDim + thunderFlash * 4.5;
     sunLight.color.setRGB(1.0, lerp(0.96, 0.68, twilight * 0.75), lerp(0.91, 0.44, twilight * 0.82));
     fillLight.position.set(focusPos.x - sunDir.x * 160, 115, focusPos.z - sunDir.z * 160);
     fillLight.intensity = lerp(0.34, 0.88, dayFactor) * (0.65 + 0.35 * weatherDim) + twilight * 0.42;
     fillLight.color.setHex(twilight > 0.25 ? 0x9aaad8 : 0xa0c2f0);
     moonLight.position.set(focusPos.x - sunDir.x * 200, Math.max(40, -sunDir.y * 200 + focusPos.y), focusPos.z - sunDir.z * 200);
     moonLight.intensity = nightFactor * 0.68 * weatherDim;
-    hemiLight.intensity = lerp(0.42, 1.02, dayFactor) * (0.64 + 0.36 * weatherDim) + twilight * 0.24;
+    hemiLight.intensity = lerp(0.42, 0.95, dayFactor) * (0.64 + 0.36 * weatherDim) + twilight * 0.24;
 
     zenith.copy(zNight).lerp(zDay, dayFactor).lerp(zStorm, (1 - weatherDim) * 0.8);
     horizon.copy(hNight).lerp(hDay, dayFactor).lerp(hDusk, twilight * 0.78 * weatherDim).lerp(hStorm, (1 - weatherDim) * 0.8);

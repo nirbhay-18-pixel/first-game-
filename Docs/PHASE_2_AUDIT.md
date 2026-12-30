@@ -139,3 +139,14 @@ browser with 0 console errors, 0 failed requests, all 13 requests local, Rapier 
 fallback were not triggered live in the browser; they are covered by unit tests and code
 inspection only. Unreal C++ remains uncompiled because UE 5.4 and Visual Studio are not
 installed on this machine.
+
+## Phase B outcome (2026-12-30)
+
+Implemented and verified (see `Docs/QA_REPORT.md` → Phase B):
+- Quality presets reduced to Low / Medium / High / Ultra with configurable bloom and ambient occlusion; added user toggles.
+- HDR post pipeline (`Prototype/js/postfx.js`): subtle depth SSAO, two-pass bloom, ACES + sRGB composite; direct render fallback.
+- Hero plaza trees merged to 2 draw calls each; forest trees chunked (140 m) with frustum culling and distance LOD; grass chunked (160 m) with frustum culling, smooth shader fade and distance culling.
+- Static opaque scene geometry merged by material (712 meshes → 27), saving 685 draw calls.
+- Terrain de-tiling (micro-detail + macro colour variation); lighting rebalanced.
+
+Still open for later phases: character rig animation polish, building interiors beyond the safehouse, weather particles, and actual RTX 4050 performance measurement (the preview browser runs on the Intel iGPU).
