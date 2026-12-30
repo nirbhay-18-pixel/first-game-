@@ -63,7 +63,7 @@ test("vendored browser dependencies exist and are non-trivial", () => {
 test("first-person toggle and physics fallback hooks exist in the prototype", () => {
   const html = readFileSync(join(root, "Prototype", "index.html"), "utf8");
   assert.match(html, /e\.code === 'KeyV'/, "V key handler missing");
-  assert.match(html, /if \(firstPerson && !playerState\.inVehicle\)/, "first-person camera branch missing");
+  assert.match(html, /fpBlend = approach\(fpBlend, \(firstPerson && !playerState\.inVehicle\)/, "first-person camera blend missing");
   assert.match(html, /No Rapier: move on the terrain surface/, "player physics fallback missing");
   assert.match(html, /Fallback vehicle without Rapier/, "vehicle physics fallback missing");
   assert.match(html, /vehicleImpactDamage\(/, "vehicle damage wiring missing");
