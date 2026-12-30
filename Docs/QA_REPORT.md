@@ -183,3 +183,31 @@ Changes:
 | All test suites | worldgen + prototype + phase2..phase6 | ✅ 63/63 |
 
 Not verified live: the no-Rapier vehicle fallback (unit tested only), the under-terrain safety reset (not triggered), the clear-exit-spot search next to a wall, and the wrecked-state message (damage taken by driving into a building was not triggered in the browser this pass; crash damage rules are unit tested). Top speed on an open road was not reached in the ticked test.
+
+## Phase F — NPC and AI systems (2026-12-30)
+
+Changes:
+- **New pure AI module (`Prototype/js/ai.js`)**:
+  - `aiThinkInterval(dist)` — AI LOD: re-plan interval 0.2 s (<30 m), 0.6 s (<80 m), 1.5 s (<140 m), 4 s beyond.
+  - `chooseHeading(x, z, dx, dz, { lookahead, isBlocked })` — obstacle avoidance by trying the desired heading, then a fan of ±0.45/0.9/1.4/2.0 rad turns, checking two look-ahead points; turns back if fully blocked.
+  - `enemyStateFor(...)` — raider state machine (`idle`/`chase`/`attack`) with aggro, lose and attack ranges and line-of-sight gating.
+  - `raiderHitChance(dist, playerSpeed, crouched)` and `raiderShotDamage(rng)` — accuracy falls with distance and against moving/crouching targets; 5–9 damage.
+  - `RAIDER` tuning constants (80 HP, 24 m aggro, 36 m lose, 26 m attack, 1.4 s shot interval, 3.4 m/s chase, 8 m stop, 25 s respawn).
+  - `createColliderGrid(boxes, circles, cellSize)` — spatial hash of building boxes and tree trunks (54 boxes, 479 trunks, 64 m cells) with `collide(pos, radius)` (push-out) and `blocked(x, z, margin)` queries. Replaces looping every building + tree for NPCs and the fallback player collider.
+- **Wandering NPCs (`index.html`)**: `collideStatic2D` now uses the spatial grid (plus world clamp). NPCs pick wander targets only on walkable ground (`aiBlocked` = world edge, river water, building/tree grid), steer around obstacles with `chooseHeading`, and move in coarse time steps when far (0.1 s >45 m, 0.25 s >100 m, 0.4 s >170 m) and every frame when near. NPCs are simulated up to 260 m (was frozen at 170 m). NPC spawn points that land inside a building/tree are pushed out at spawn. Stuck NPCs drop the target and choose a new one.
+- **Raiders (Phase F enemies)**: three hostile raiders spawn in a camp 44 m behind the city spawn (outside aggro range; player must approach). They detect the player with building line-of-sight checks at throttled intervals, chase with avoidance, fire hitscan-like shots using `raiderHitChance` and `hurtPlayer` (5–9 dmg), ignore players in vehicles, can be shot (head ×1.6, body ×1.0 hitboxes in `collectHitSpheres`), show hit markers, drop when HP reaches 0, count kills, and respawn at their camp after 25 s. Gunfire within 32 m alerts raiders and startles nearby pedestrians. `raider` role name added.
+- **QA hooks**: state probe now returns `enemies[]` (x, y, z, health, alive, state, respawn), `npcs[]` (role, x, z, blocked, hasTarget, wait), `ai.colliders`, and `camera`. Added `__BLOODWORLD_AI_PROBE__(x, z, margin)`.
+
+| Check | Command / method | Result |
+|---|---|---|
+| Syntax check (all modules + index module) | `node --check` | ✅ pass |
+| Phase F tests (`Tests/phase7.test.mjs`) | `node --test Tests/phase7.test.mjs` | ✅ 7/7 (think intervals, rotateDir, chooseHeading straight/wall/blocked, enemy state machine, hit chance/damage bounds, collider grid push-out/blocked/multi-cell, wiring) |
+| NPC wandering (live, 20 s ticked) | 1200 frames, player at city spawn | ✅ 7/7 NPCs within 260 m moved (1.2–17.3 m each, never standing still); tick cost ~1.96 ms/frame including all sim; console clean |
+| Raider aggro/attack | Player walked ~20 m back toward camp | ✅ 2 raiders switched to `attack` at ~24 m; player HP 100 → 68 → 52 over the fight; raiders stopped at ~8 m |
+| Raider shooting (player → raider) | First-person aim + `__BLOODWORLD_FIRE__()` | ✅ body hit 80 → 46, kill counted, headshots killed (×1.6 mult), all 3 raiders down and counted; respawned at 80 HP after 25 s; player HP 47 after the fight |
+| All test suites | worldgen + prototype + phase2..phase7 | ✅ 70/70 |
+
+Notes / known issues:
+- Two far villagers (worldgen spawn points near the river, ~1.7 km from the city) start in shallow water (`groundYAt` −0.68 / −1.23). They are outside simulation range at spawn; when approached they choose walkable targets and avoid water. This is a pre-existing worldgen spawn placement, not fixed in this phase.
+- Raiders have no dedicated mesh animation beyond the shared walk cycle; no gun model on raiders and no tracers (shot sound + hit feedback only).
+- Chasing/avoidance was verified around the city; open-field and dense-forest chase paths were not separately tested.
