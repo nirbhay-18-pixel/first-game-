@@ -7,8 +7,16 @@ JSON contract.
 
 > **Status (honest):** Alpha 0.1 foundation, plus a Phase 2 audit (`Docs/PHASE_2_AUDIT.md`),
 > Phase A fixes (offline prototype dependencies, physics fallbacks, fall/impact damage,
-> first-person view) and Phase B graphics work (Low/Medium/High/Ultra presets, bloom and
-> ambient occlusion, merged hero trees, chunked grass and trees with LOD, static mesh merging).
+> first-person view), Phase B graphics work (Low/Medium/High/Ultra presets, bloom and
+> ambient occlusion, merged hero trees, chunked grass and trees with LOD, static mesh merging),
+> Phase C player system (smooth crouch with capsule resize, sprint FOV, jump feel, FP/TP blend,
+> FP aim interaction), Phase D combat (pistol + rifle, reload, recoil, hitscan headshots,
+> training bots, FP viewmodels, grab/throw props), Phase E vehicles (shared specs, Rapier rig +
+> aligned fallback, close/chase camera, safe exit, wrecked state, prop materials), Phase F AI
+> (obstacle avoidance, AI LOD, spatial collider grid, respawning raiders with ranged attacks),
+> and Phase G gameplay (XP/levels/ranks, supply-drop world event, extended inventory, save v2
+> with v1 migration). Test suite: 83 tests across `Tests/` and `BloodCore/`; measurements and
+> QA evidence are in `Docs/QA_REPORT.md` and `Docs/PERFORMANCE.md`.
 > The Unreal project source, the BloodCore data
 > contract + verified Blood implementation, and a playable browser systems-testbed are in
 > this repository. Blood 0.0.28 was installed and SHA-verified on the dev machine:

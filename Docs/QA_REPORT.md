@@ -243,3 +243,46 @@ Added / extended:
 
 Not verified live: cache pickup (its +30 XP path is wired and the pickup code path is unchanged apart from the XP call; no cache was collected in the browser this pass), v1 save loaded inside the browser (migration is unit tested; New Game uses the v1 shape through `applySave` and worked), supply-drop expiry toast, and supply drop beacon visuals on screen (marker drawn on compass/map code paths, not screenshotted).
 Not added this phase: new mission types (existing travel missions only), new weather types, new wildlife species, new ambient/music tracks, extra settings beyond the existing ones.
+
+## Phase H — Final QA, performance and handoff (2026-12-30)
+
+QA performed:
+- `node --check` on all 19 prototype modules and the extracted inline module — pass.
+- Static integrity (`Tests/phase9.test.mjs`): every import in `Prototype/index.html` and its modules resolves to a local file (21 files, import map `three -> ./vendor/three.module.js`, Rapier vendored); no external `src`/`href` URLs; every `$('id')` lookup has a matching element id; all 14 QA hooks and the state-probe keys are present; docs exist.
+- Test suites: `BloodCore/reference-generator/tests/worldgen.test.mjs` (9), `Tests/prototype.test.mjs` (15), `Tests/phase2` (7), `phase3` (8), `phase4` (8), `phase5` (9), `phase6` (7), `phase7` (7), `phase8` (7), `phase9` (6) → **83/83 pass** (0 failures).
+- Dev server: `node scripts/serve.mjs 8123`, `GET /Prototype/` → 200; every module loaded by the browser came from local files.
+- Browser console: clean (no errors, no failed requests) across reloads and all Phase E/F/G/H interaction scripts. No broken assets (all HUD/sky/terrain/city/vehicle assets are procedural or vendored).
+- Production build: the prototype has no bundler step; "build" = static files + vendored modules, verified by the import/DOM static test and the live server. Unreal C++ and the Blood native build remain **uncompiled** (Unreal 5.4 / Visual Studio C++ / Clang are not installed on this machine) — not verified here, see `Docs/ENVIRONMENT_REPORT.md`.
+
+Prototype measurements — Phase H (after Phases B–G), 1600×900 viewport, devicePixelRatio 1.25, city spawn, 40 frames per preset via `__BLOODWORLD_BENCH__` (includes 1 px `readPixels` GPU sync). GPU: ANGLE Intel UHD (integrated) — the preview browser does **not** use the RTX 4050, so these are a lower bound, not target-hardware results.
+
+| Preset | Drawing buffer | Draw calls | Triangles | Avg frame time | Est. FPS | Visible grass |
+|---|---|---|---|---|---|---|
+| Low | 1400×787 | 932 | 250,542 | 32.96 ms | 30.3 | 815 |
+| Medium | 1700×956 | 1097 | 327,644 | 35.03 ms | 28.5 | 1703 |
+| High | 2000×1125 | 296 | 207,544 | 42.90 ms | 23.3 | 4768 |
+| Ultra | 2500×1406 | 299 | 208,388 | 66.02 ms | 15.1 | 5567 |
+
+- Frame time is dominated by fill rate at these resolutions on the integrated GPU. The draw-call count at High/Ultra was much lower than at Low/Medium in this pass (296/299 vs 932/1097); the exact cause was not isolated (camera-visible grass chunks and per-preset grass/detail batching differ). Treat draw calls per preset as measured, not explained.
+- Simulation (no rendering): **0.56 ms per tick** at High with 22 NPCs, 3 raiders, 2 vehicles, targets and props running.
+- Memory: JS heap 39.6 → 40.7 → 41.2 MB over the first 600 ticks, then oscillating 39.9–41.2 MB across 2,400 more ticks (no upward trend; renderer info not tracked over time, so a GPU leak was not ruled out beyond the visible frame stability).
+- Previous Phase B measurements (before Phases C–G) were Low 32.9 ms / Medium 47.1 ms / High 67.5 ms / Ultra 60–80 ms; High improved in this pass (67.5 → 42.9 ms at the same 2000×1125 buffer), though the run-to-run variance of the shared integrated GPU is not controlled.
+
+Live verification summary for Phase H:
+- New Game → third-person city spawn, HUD (HP/ST, mission, XP card, clock/weather/zone/FPS/physics, minimap, cash/snacks, weapon panel), training bots visible, 0 console errors.
+- First-person toggle (`V`): `firstPerson=true`, `fpBlend` 1, FOV 60; rendered view shows grass, road, trees, buildings.
+- Vehicles (Phase E): entered car with Rapier rig, drove 9.5 m, braked to rest, exit blocked at 7.34 m/s and allowed after stopping; close camera toggled.
+- AI (Phase F): raiders aggro at ~24 m, chase to ~8 m, damage the player; player killed them with body/head shots and they respawned after 25 s; 7/7 NPCs moved in 20 s.
+- Gameplay (Phase G): XP/level-up, supply drop lifecycle (spawn 94 m away on walkable ground, collect for cash/XP, timer reset), save/load round-trip (XP, money, ammo, drop timer, position), inventory journal rendering.
+- Screenshots captured during Phases E–H: first-person view with pistol viewmodel and training bots; third-person city spawn/plaza with merged trees and skyline (1920×1080, Phase G HUD + level-up toast); close vehicle camera (bonnet view on the city road); partially cropped views after preview reload showing HUD/road/trees in third- and first-person. The preview tab's screenshot area was narrow for some captures, so a full-set of screenshots (forest, village, raiders, river) was not obtained.
+
+Known issues and limitations (honest):
+- Unreal Engine project and Blood native build are uncompiled on this machine; all gameplay claims above are for the browser prototype only.
+- No RTX 4050 FPS measurement was possible from the preview browser.
+- Two far worldgen villagers start in shallow river water (pre-existing spawn placement).
+- Raiders have no weapon model/tracers and only use the shared walk cycle.
+- Supply-drop beacon, cache pickup and drop-expiry toast were not visually screenshotted/collected in-browser (logic and unit tests only, except the drop collection path which was verified via a forced drop).
+- The v1→v2 save migration is unit tested; a real pre-Phase-G save was not loaded in the browser.
+- Mission types remain the worldgen travel objectives ("reach the beacon"); no combat or escort missions were added.
+- No audio/music assets were added; all sound is procedural WebAudio (footsteps, gunshots, thunder, rain/wind ambience, UI blips).
+- No wildlife species were added beyond existing deer, birds and fireflies.

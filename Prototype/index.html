@@ -2031,6 +2031,16 @@ window.__BLOODWORLD_AI_PROBE__ = (x, z, margin = 0.55) => ({ blocked: aiBlocked(
 window.__BLOODWORLD_SPAWN_DROP__ = (x = null, z = null) => { if (!playerState) return false; activeDrop = { x: x ?? playerState.x + 1.5, z: z ?? playerState.z, t: DROP.lifetime }; return true; };
 window.__BLOODWORLD_ADD_XP__ = (n = 0) => addXp(n, null);
 window.__BLOODWORLD_SAVE_SLOT__ = i => saveToSlot(i);
+window.__BLOODWORLD_SET_QUALITY__ = q => { Settings.quality = normalizeQuality(q); persistSettings(); applyQuality(); return Settings.quality; };
+window.__BLOODWORLD_TELEPORT__ = (x, z, yaw = null, pitch = null) => {
+  if (!playerState) return false;
+  if (playerState.inVehicle) exitVehicle();
+  playerState.x = clamp(x, 12, SIZE_M() - 12); playerState.z = clamp(z, 12, SIZE_M() - 12);
+  playerState.y = groundYAt(playerState.x, playerState.z); playerState.vy = 0;
+  if (playerPhys) { const p3 = toThree(playerState.x, playerState.z); playerPhys.rb.setNextKinematicTranslation({ x: p3.x, y: playerState.y + PLAYER.centerStand, z: p3.z }); }
+  if (yaw !== null) camYaw = yaw; if (pitch !== null) camPitch = pitch;
+  return true;
+};
 window.__BLOODWORLD_LOAD_SLOT__ = i => loadFromSlot(i);
 window.__BLOODWORLD_ENTER_VEHICLE__ = (index = 0) => { const v = vehicles[index]; if (!v || !playerState || playerState.inVehicle) return false; enterVehicle(v); return true; };
 window.__BLOODWORLD_LOOK__ = (yaw, pitch) => { camYaw = yaw; camPitch = clamp(pitch, -1.15, 1.32); };
@@ -2080,6 +2090,7 @@ window.__BLOODWORLD_STATE__ = () => ({
   propsCount: physicsProps.length,
   doorsCount: citySys?.doors.length || 0,
   hour: G.hour, weather: G.weather, wetness: G.wetness, money: G.money,
+  zones: W.zones.map(z => ({ kind: z.kind, x: +z.centerM[0].toFixed(0), z: +z.centerM[1].toFixed(0), r: +z.radiusM.toFixed(0) })),
   missionIndex: G.missionIndex,
   progression: (() => { const x = xpProgress(prog.xp); return { xp: prog.xp, level: x.level, rank: x.rank, into: x.into, need: x.need, pct: +x.pct.toFixed(2) }; })(),
   kills: loadout ? loadout.kills : 0,
